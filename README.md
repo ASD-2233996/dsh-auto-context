@@ -3,6 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%5E22.19%20%7C%7C%20%3E%3D24-brightgreen)](package.json)
 [![DSH](https://img.shields.io/badge/dsh-0.2.x-8A2BE2)](https://github.com/deepseek-ai/deepseek-harness)
+[![npm](https://img.shields.io/npm/v/@asd2233996%2Fdsh-auto-context?label=npm)](https://www.npmjs.com/package/@asd2233996/dsh-auto-context)
 [![CI](https://github.com/ASD-2233996/dsh-auto-context/actions/workflows/ci.yml/badge.svg)](https://github.com/ASD-2233996/dsh-auto-context/actions/workflows/ci.yml)
 
 **中文** | [English](README.en.md)
@@ -51,7 +52,13 @@ DeepSeek Harness 的正式（持久化）插件：**完全自动、交给 AI 的
 - [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) `>=0.2.0 <0.3.0`
 - Node.js `^22.19.0 || >=24.0.0`
 
-**从 GitHub 安装（推荐）**
+**从 npm 一键安装（推荐）**
+
+```bash
+dsh plugin --profile web add @asd2233996/dsh-auto-context
+```
+
+**从 GitHub 安装（源码 / 最新）**
 
 ```bash
 dsh plugin --profile web add github:ASD-2233996/dsh-auto-context
