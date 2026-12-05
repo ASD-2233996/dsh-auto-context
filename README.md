@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%5E22.19%20%7C%7C%20%3E%3D24-brightgreen)](package.json)
 [![DSH](https://img.shields.io/badge/dsh-0.2.x-8A2BE2)](https://github.com/deepseek-ai/deepseek-harness)
-[![tests](https://img.shields.io/badge/tests-215%20passing-success)](tests)
+[![CI](https://github.com/ASD-2233996/dsh-auto-context/actions/workflows/ci.yml/badge.svg)](https://github.com/ASD-2233996/dsh-auto-context/actions/workflows/ci.yml)
 
 **中文** | [English](README.en.md)
 
