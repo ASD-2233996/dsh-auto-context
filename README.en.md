@@ -42,7 +42,9 @@ The classic workaround is a workspace handoff document that every conversation r
 Requirements: DeepSeek Harness `>=0.2.0 <0.3.0`, Node.js `^22.19.0 || >=24.0.0`.
 
 ```bash
-# from GitHub
+# one command, from npm (recommended)
+dsh plugin --profile web add @asd2233996/dsh-auto-context
+# or from GitHub (source / latest)
 dsh plugin --profile web add github:ASD-2233996/dsh-auto-context
 # restart dsh afterwards (bundle plugins are composed at startup)
 ```
