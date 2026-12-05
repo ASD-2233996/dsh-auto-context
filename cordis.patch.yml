@@ -1,0 +1,23 @@
+# context-manager — 完全自动、交给 AI 的上下文精简（无界面，2026-12-02 定稿）。
+#
+# 设计哲学：用户不介入上下文管理，完全自动化，决策交给 AI 而不是规则阈值；
+# 目标是「用户装上之后上下文占用一直都不高」，所以本插件不新增任何 tab。
+#
+# Host 半：卡片分段与定价、后台自动精简（autoPrune）、AI 分类摘要（跟随当前
+# 对话模型）、旧轮自动归档为结构化信息库、模型工具 context_recall 与
+# knowledge_*（结构化信息库长期记忆）。无 HTTP 接口、无界面。
+#
+# 触发条件（用户零介入）：
+#   ① 每轮结束 → 执行一次自动精简评估（低于目标只记录，超目标压回）；
+#   ② 占用超过 autoPruneTargetPercent → 触发 AI 分析后自动精简到目标；
+#   ③ 累计用量越过 autoScanAfterTokens → 兜底触发一次 AI 分析。
+#
+# 可配置项（行 config，均有安全默认值）：
+#   autoPrune: true                  # 后台自动精简总开关
+#   autoPruneTargetPercent: 40       # 活跃水位（10~95）
+#   autoPruneIdleTargetPercent: 25   # 空闲水位（5~95）
+#   autoPruneIdleAfterMs: 300000     # 空闲多久后触发（毫秒，0=关闭）
+#   autoScanAfterTokens: 10000000    # 累积用量触发 AI 分析的阈值（兜底）
+- insert:
+    - id: context-manager
+      name: context-manager

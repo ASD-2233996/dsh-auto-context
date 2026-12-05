@@ -1,0 +1,89 @@
+{
+  "name": "dsh-auto-context",
+  "version": "1.15.0",
+  "description": "DeepSeek Harness 上下文管理插件：完全自动、交给 AI 的上下文精简（无界面）。每轮结束自动评估精简、超过目标占用自动按 AI 重要度压回，旧轮次自动归档并提炼为结构化信息库；不新增任何 tab/按钮，只保留 AI 使用的 context_recall / knowledge_* 模型工具。",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/impl.js",
+    "lib/util.js",
+    "lib/segments.js",
+    "lib/groups.js",
+    "lib/store.js",
+    "lib/actions.js",
+    "lib/scan.js",
+    "lib/recall.js",
+    "lib/graph.js",
+    "lib/extract.js",
+    "lib/kg-store.js",
+    "lib/kg-archive.js",
+    "lib/kb.js",
+    "lib/kb-tools.js",
+    "cordis.patch.yml",
+    "docs/structured-kb-notes.md",
+    "docs/product-introduction.md",
+    "locale/en.json",
+    "locale/zh.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT",
+  "author": "ASD-2233996",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ASD-2233996/dsh-auto-context.git"
+  },
+  "homepage": "https://github.com/ASD-2233996/dsh-auto-context#readme",
+  "bugs": {
+    "url": "https://github.com/ASD-2233996/dsh-auto-context/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.0 <0.3.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.0.0 <5",
+    "@deepseek-ai/dsh-llm": ">=0.2.0 <0.3.0",
+    "@deepseek-ai/dsh-session": ">=0.2.0 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.0 <0.3.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session-projection": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-token-meter": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "context",
+    "context-management",
+    "context-window",
+    "auto-prune",
+    "knowledge-base",
+    "long-term-memory",
+    "llm",
+    "agent",
+    "ai"
+  ]
+}

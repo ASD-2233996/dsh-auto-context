@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Context Manager",
+    "description": "Fully automatic, AI-driven context management: evaluates after every turn, prunes by AI-judged importance when occupancy exceeds the target, and archives older turns into a structured knowledge base. No UI, no manual operations — occupancy stays low after you install it. Session logs and original data remain intact; the model can recall pruned content with context_recall and the knowledge_* tools."
+  }
+}

@@ -1,0 +1,98 @@
+# dsh-auto-context
+
+**Fully automatic, AI-driven context management for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) — no UI, no buttons, no manual operations.**
+
+[中文 README](README.md) · [MIT License](LICENSE)
+
+After installing it, your context usage simply stays low. The plugin keeps the native
+"Conversation" and "Trajectory" tabs untouched: no new pages, buttons, or toggles are added.
+In the background it splits the history that is about to be sent to the model into coarse
+"stage cards", asks the model to judge the importance of each card, and prunes outdated
+content — **the session log and the human-visible conversation remain complete**. The model
+can recall pruned originals on demand with `context_recall`, and query project-level durable
+facts in a structured knowledge base with five `knowledge_*` tools.
+
+## Features
+
+- **Zero UI, zero operations** — install it and forget it; no tabs, buttons, panels, or HTTP routes.
+- **Automatic per-turn evaluation** — after every `turn/end` (2.5s debounce) it runs a zero-LLM pruning pass.
+- **AI-judged importance** — important / keep / noisy; important cards are pinned automatically, the current turn is always protected.
+- **Safe pruning** — prunes by importance and size, replacing pruned surfaces with a one-line placeholder; the original session events are never deleted.
+- **Structured knowledge base** — older turns are archived into an entry marker and distilled into project-level facts organized as *project → page → section → entry*.
+- **Recall on demand** — `context_recall` returns the full original text of pruned cards.
+- **Fail-open** — background failures are logged only; they never block or interrupt the conversation.
+
+## Install
+
+Requirements: DeepSeek Harness `>=0.2.0 <0.3.0`, Node.js `^22.19.0 || >=24.0.0`.
+
+```bash
+# from GitHub
+dsh plugin --profile web add github:ASD-2233996/dsh-auto-context
+# restart dsh afterwards (bundle plugins are composed at startup)
+```
+
+Or from a local checkout:
+
+```bash
+git clone https://github.com/ASD-2233996/dsh-auto-context.git
+dsh plugin --profile web add ./dsh-auto-context
+```
+
+Verify with `dsh --profile web --dump-config | grep dsh-auto-context`.
+
+## How it works
+
+| Trigger | When | Action | Cost |
+|---|---|---|---|
+| ① | after every turn (`turn/end`, 2.5s debounce) | zero-cost pruning evaluation using existing analysis | no LLM |
+| ② | context usage above `autoPruneTargetPercent` (default 40%) | AI classification, then prune back to target | one classification call (hash-cached) |
+| ②' | idle longer than `autoPruneIdleAfterMs` (default 5 min) | prune further down to `autoPruneIdleTargetPercent` (default 25%) | no LLM |
+| ③ | cumulative usage above `autoScanAfterTokens` (default 10M) | fallback AI analysis | same as ② |
+
+After fact extraction, older turns are folded into a constant-size archive marker; the model
+only sees that marker on subsequent requests. The original events stay in the session log.
+
+## Configuration
+
+Override any key in your profile's `cordis.patch.yml` (all keys have safe defaults):
+
+```yaml
+- id: context-manager
+  name: context-manager
+  config:
+    autoPrune: true
+    autoPruneTargetPercent: 40
+    autoPruneIdleTargetPercent: 25
+    autoPruneIdleAfterMs: 300000
+    autoScanAfterTokens: 10000000
+```
+
+Full key reference: see the Chinese README.
+
+## Knowledge base tools
+
+`knowledge_index` → `knowledge_digest(scope)` → `knowledge_read(id)` → `knowledge_search(query)`
+→ `knowledge_evidence(ids)`, plus `context_recall` for pruned originals. All are model tools;
+nothing is exposed to the user interface.
+
+## Data and privacy
+
+- Writes only to `$DSH_HOME/context-manager/`; never to your workspace.
+- No HTTP routes, no browser half, no new network requests.
+- Atomic writes with `.bak` backups; session logs are never modified.
+
+## Tests
+
+```bash
+npm install
+npm test
+```
+
+215 test cases covering pruning, archiving, the knowledge base, tools, and host wiring.
+The host packages (`@deepseek-ai/*`) are pinned in `devDependencies`, so tests run without a
+pre-installed harness.
+
+## License
+
+[MIT](LICENSE) © 2026 ASD-2233996
