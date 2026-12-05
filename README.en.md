@@ -1,5 +1,7 @@
 # dsh-auto-context
 
+> The Chinese product introduction by the author is the original; the text below is its English translation.
+
 **Fully automatic, AI-driven context management for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) — no UI, no buttons, no manual operations.**
 
 [中文 README](README.md) · [MIT License](LICENSE)
@@ -42,9 +44,7 @@ The classic workaround is a workspace handoff document that every conversation r
 Requirements: DeepSeek Harness `>=0.2.0 <0.3.0`, Node.js `^22.19.0 || >=24.0.0`.
 
 ```bash
-# one command, from npm (recommended)
-dsh plugin --profile web add @asd2233996/dsh-auto-context
-# or from GitHub (source / latest)
+# from GitHub
 dsh plugin --profile web add github:ASD-2233996/dsh-auto-context
 # restart dsh afterwards (bundle plugins are composed at startup)
 ```
