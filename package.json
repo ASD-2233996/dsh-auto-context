@@ -1,5 +1,5 @@
 {
-  "name": "dsh-auto-context",
+  "name": "@asd2233996/dsh-auto-context",
   "version": "1.15.0",
   "description": "为 DeepSeek Harness 设计的上下文管理插件：一个对话跑完一整轮工程，上下文占用始终低于 40%；当前轮与最近一轮保留，更早轮次由 AI 自动抽取事实写入结构化信息库（信息库作为工具交给 agent）。完全自动、零操作；在 DSH 0.2.1-rc.2 上测试。",
   "type": "module",
