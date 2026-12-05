@@ -12,6 +12,21 @@ content — **the session log and the human-visible conversation remain complete
 can recall pruned originals on demand with `context_recall`, and query project-level durable
 facts in a structured knowledge base with five `knowledge_*` tools.
 
+## What it is for
+
+Keep **one entire engineering session inside a single conversation** while context usage stays low (below 40%) — no more switching conversations or maintaining a workspace-level handoff document so the next conversation can pick up where the previous one stopped.
+
+The classic workaround is a workspace handoff document that every conversation rewrites. This plugin automates the whole process:
+
+- only the **current turn and the most recent turn** are kept in raw form; older turns no longer enter the context;
+- older turns are **distilled by the AI into durable facts** and written into a **structured knowledge base** (long-term memory);
+- turn detection, fact extraction and knowledge-base design are **delegated to the model** — stronger models need less specification; weaker models may need more explicit rules; for a strong model, a rough structure is enough;
+- the knowledge base is exposed to the agent **as tools** (`knowledge_index` → `knowledge_digest` → `knowledge_read` → `knowledge_search` → `knowledge_evidence`) and queried on demand instead of being pasted into the context.
+
+**Fully automatic**: nothing to configure or click after installing — no UI, no buttons, no toggles.
+
+> Tested on DeepSeek Harness **0.2.1-rc.2**; other versions are untested. `engines.dsh` declares `>=0.2.0 <0.3.0` for an installation-time version check.
+
 ## Features
 
 - **Zero UI, zero operations** — install it and forget it; no tabs, buttons, panels, or HTTP routes.
