@@ -33,8 +33,6 @@ DeepSeek Harness 的正式（持久化）插件：**完全自动、交给 AI 的
 
 这个插件是完全自动化的，装完插件之后不需要有任何操作就可以启用。
 
-> 完整版产品介绍（作者原文，含工作原理、配置、可靠性、设计取舍等）见 [`docs/product-introduction.md`](docs/product-introduction.md)。
-
 > ## 设计哲学（2026-12-02 用户定稿 · 常驻上下文）
 >
 > 考虑到 AI 模型的极大进步，**用户不应该介入上下文管理，而是完全自动化**；
@@ -52,7 +50,7 @@ DeepSeek Harness 的正式（持久化）插件：**完全自动、交给 AI 的
 
 **要求**
 
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) `>=0.2.0 <0.3.0`
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) `>=0.2.0 <0.3.0`（在 `0.2.1-rc.2` 上实测，其他版本未验证）
 - Node.js `^22.19.0 || >=24.0.0`
 
 **从 npm 一键安装（推荐）**
@@ -67,15 +65,14 @@ dsh plugin --profile web add @asd2233996/dsh-auto-context
 dsh plugin --profile web add github:ASD-2233996/dsh-auto-context
 ```
 
-然后重启 dsh。本插件是 bundle 插件（`dsh.bundle.patch`），组合层在启动时装配，需要重启一次才生效；
-之后升级版本同样重启即可。
-
 **从本地目录安装（开发调试）**
 
 ```bash
 git clone https://github.com/ASD-2233996/dsh-auto-context.git
 dsh plugin --profile web add ./dsh-auto-context
 ```
+
+安装或升级完成后**重启一次 dsh**：本插件是 bundle 插件（`dsh.bundle.patch`），组合层在启动时装配，重启后才生效。
 
 **验证安装**
 
@@ -84,10 +81,10 @@ dsh plugin --profile web add ./dsh-auto-context
 dsh --profile web --dump-config | grep -n "dsh-auto-context"
 ```
 
-或查看 profile 的 `package.json`：`dsh.profile.bundles` 里出现 `dsh-auto-context`。
+或查看 profile 的 `package.json`：`dsh.profile.bundles` 中出现 `dsh-auto-context`。
+重启后对话页面仍然只有宿主原生的「对话」「轨迹」两个 tab——插件没有界面，不需要任何操作，自动开始工作。
 
-> 插件本体没有构建步骤，`lib/` 就是可直接运行的产物；也可以把它当作普通 cordis 插件，
-> 在 profile 的 `cordis.patch.yml` 中手动挂载 `- id: context-manager` 行。
+> 插件本体没有构建步骤，`lib/` 就是可直接运行的产物；也可以把它当作普通 cordis 插件，在 profile 的 `cordis.patch.yml` 中手动挂载 `- id: context-manager` 行。
 
 ## 特性
 
