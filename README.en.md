@@ -16,7 +16,7 @@ facts in a structured knowledge base with five `knowledge_*` tools.
 
 ## What it is for
 
-Keep **one entire engineering session inside a single conversation** while context usage stays low (below 40%) — no more switching conversations or maintaining a workspace-level handoff document so the next conversation can pick up where the previous one stopped.
+The `dsh-auto-context` plugin performs automatic context management: it splits the history into stage cards, asks the AI to judge each card's importance and prune outdated content, and distills earlier turns into a structured knowledge base shaped as **project → page → section → entry**. The original session events are kept in full — the model can recall pruned originals with `context_recall` and query the knowledge base with five `knowledge_*` tools. As a result, one full round of engineering work can run inside a single conversation while context usage stays much lower, avoiding frequent conversation switching and restating information (i.e. hand-writing a workspace-level handoff document). MIT licensed, installable from npm in one command.
 
 The classic workaround is a workspace handoff document that every conversation rewrites. This plugin automates the whole process:
 
