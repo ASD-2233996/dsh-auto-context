@@ -75,14 +75,15 @@ dsh plugin --profile web add ./dsh-auto-context
 **验证安装**
 
 ```bash
-# 应能看到 dsh-auto-context 这一层
-dsh --profile web --dump-config | grep -n "dsh-auto-context"
+# 应看到 - id: context-manager 和紧随其后的 name: '@asd2233996/dsh-auto-context'
+dsh --profile web --dump-config | grep -n -A1 "id: context-manager"
 ```
 
-或查看 profile 的 `package.json`：`dsh.profile.bundles` 中出现 `dsh-auto-context`。
+或查看 profile 的 `package.json`：`dsh.profile.bundles` 中出现 `@asd2233996/dsh-auto-context`。
+正常启动日志里不应出现 `entry did not activate` 警告。
 重启后对话页面仍然只有宿主原生的「对话」「轨迹」两个 tab——插件没有界面，不需要任何操作，自动开始工作。
 
-> 插件本体没有构建步骤，`lib/` 就是可直接运行的产物；也可以把它当作普通 cordis 插件，在 profile 的 `cordis.patch.yml` 中手动挂载 `- id: context-manager` 行。
+> 插件本体没有构建步骤，`lib/` 就是可直接运行的产物；也可以把它当作普通 cordis 插件，在 profile 的 `cordis.patch.yml` 中手动挂载 `- id: context-manager` + `name: '@asd2233996/dsh-auto-context'` 行。
 
 ## 特性
 

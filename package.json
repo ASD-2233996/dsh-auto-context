@@ -1,6 +1,6 @@
 {
   "name": "@asd2233996/dsh-auto-context",
-  "version": "1.15.4",
+  "version": "1.15.5",
   "description": "这是一个dsh的插件。作用是让用户在单对话跑完整轮工程，并保持全程上下文占用较低。 具体的实现原理是保留最近的一轮对话，并将之前的对话一轮一轮的由AI抽取事实进入信息库。",
   "type": "module",
   "main": "./lib/index.js",

@@ -56,7 +56,13 @@ git clone https://github.com/ASD-2233996/dsh-auto-context.git
 dsh plugin --profile web add ./dsh-auto-context
 ```
 
-Verify with `dsh --profile web --dump-config | grep dsh-auto-context`.
+After installing, `dsh --profile web --dump-config` should show both the row id `context-manager` and the package name `'@asd2233996/dsh-auto-context'`:
+
+```bash
+dsh --profile web --dump-config | grep -n -A1 "id: context-manager"
+```
+
+A normal startup log should not contain `entry did not activate`.
 
 ## How it works
 

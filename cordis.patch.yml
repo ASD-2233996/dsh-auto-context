@@ -20,4 +20,4 @@
 #   autoScanAfterTokens: 10000000    # 累积用量触发 AI 分析的阈值（兜底）
 - insert:
     - id: context-manager
-      name: context-manager
+      name: '@asd2233996/dsh-auto-context'
