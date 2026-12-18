@@ -164,6 +164,7 @@ dsh --profile web --dump-config | grep -n -A1 "id: context-manager"
 设计蓝本：[`docs/structured-kb-notes.md`](docs/structured-kb-notes.md)（调研 Memory Bank /
 Basic Memory / repo-brain 等 GitHub 方案后的学习笔记 + 实现设计）。
 产品介绍：[`docs/product-introduction.md`](docs/product-introduction.md)。
+1.17.0 的修改缘由：[`docs/why-1.17.0.md`](docs/why-1.17.0.md)（先说明遇到的问题，再说明为何选择状态卡与临时信息库方案）。
 
 信息库把 AI 提炼的项目级持久事实组织为**「项目 → 页面（模块/主题）→ 分节 → 条目」**：
 

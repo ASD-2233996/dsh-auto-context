@@ -106,6 +106,9 @@ temporary entries keep a bounded tombstone, so `knowledge_evidence` can still po
 original user / tool / assistant evidence. State cards and temporary entries are never injected
 into every turn; they only appear when the model queries the knowledge base.
 
+Why 1.17.0 introduced state cards and temporary memory: [docs/why-1.17.0.md](docs/why-1.17.0.md)
+(Chinese).
+
 ## Data and privacy
 
 - Writes only to `$DSH_HOME/context-manager/`; never to your workspace.
