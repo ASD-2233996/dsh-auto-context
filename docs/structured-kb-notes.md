@@ -120,10 +120,10 @@ permalink: api-design-decisions   # 稳定地址（memory://…）
 | 信息库 | 现有 KG |
 |---|---|
 | entry（条目） | `fact`（statement → text） |
-| section（分节） | `fact.kind`（7 类）+ 新增 `active` |
+| section（分节） | `fact.kind`（7 类长期 + `active`/`error`/`tool` 临时；`pending` 仅兼容旧数据） |
 | page（页面） | `fact.scopePath` 分组（同一路径的事实归为一页） |
 | page.title | scopePath 最后一段（可 AI 命名） |
-| relations | `edges`（保留，作为"相关条目"，不再是主访问路径） |
+| relations | 相关页由 `kbReadPage` 的同父/子页面派生（原 `edges` 已删除） |
 | validFrom/validTo | 新增字段（extract 可填） |
 | index | 新增：由 pages 派生的目录视图 |
 
@@ -143,9 +143,9 @@ permalink: api-design-decisions   # 稳定地址（memory://…）
 
 ### 3.3 抽取（extract.js）
 
-仍由 AI 每轮抽取项目级事实，输出**信息库条目**：
+初版设计：仍由 AI 每轮抽取项目级事实，输出**信息库条目**（v18 起输出通道化为 `{facts,temp,state,remove}`，见第五节）：
 - `page`（scopePath + title）
-- `section`（7 类 + active）
+- `section`（7 类长期 + 临时观察）
 - `text`、`confidence`
 - `validFrom/validTo`（模型可标注"自 X 起生效/已被 Y 取代"）
 - `source`（turn/cardId）
@@ -167,7 +167,7 @@ prompt 增加"当前状态"类：进行中、下一步、未完成的决策。
 
 ## 四、实现步骤（蓝本）
 
-1. `lib/kb.js`：信息库核心——pages/index/digest/read/search/序列化/旧 KG 迁移。
+1. `lib/kb.js`：信息库核心——pages/index/digest/read/search 纯函数视图。
 2. `lib/kb-tools.js`：5 个模型工具。
 3. `lib/extract.js`：输出补 `validFrom/validTo` + `active` 分节。
 4. `lib/actions.js`：`kgSearch/kgScope/kgEvidence` → `kbIndex/kbDigest/kbRead/kbSearch/kbEvidence`；`kgIndexPending` 写条目（底层仍是 facts）。
@@ -176,4 +176,20 @@ prompt 增加"当前状态"类：进行中、下一步、未完成的决策。
 7. 测试：kb 核心 + 工具 + 迁移 + verification 适配。
 8. 热重载验证 + 工具实测。
 
-> 迁移策略：读取旧 `kg`（facts/scopes/turns），把 facts 按 scopePath+kind 归入 pages，保留 turns 覆盖证明；edges 保留为"相关条目"。不丢历史数据。
+> 迁移策略：读取旧 `kg`（facts/turns），把 facts 按 scopePath+kind 归入 pages，保留 turns 覆盖证明；旧 `edges/scopes` 字段读取时忽略。不丢历史数据。
+
+---
+
+## 五、v18：方案 A —— 状态卡独立 + 临时条目显式生命周期（2026-12-18）
+
+- **状态卡**不再作为 facts 条目：存 `kg.current[sessionId]`，每会话一张、覆盖写、完整字段（currentTask/pending/lastError/artifacts），
+  记录来源轮次、来源通道（ai/repair/fallback）与校验结果；不经过 `mergeFacts`/prune，不做 80 字压缩。
+  信息库提供独立页 `__current__`（当前状态（本会话）），在目录中置顶并带 `【当前】` 标签。
+- **临时观察**复用 facts，但显式带 `temporary / ownerSessionId / lastSeenTurn`；kind 收窄为 active/error/tool，
+  待办归状态卡管理（旧 `pending` kind 仅兼容读取与清理）。所有 remove/TTL/摘要只作用于本会话 owner。
+- **删除可验证**：物理删除前写入有界 `kg.lifecycle` 墓碑；`knowledge_evidence` 通过墓碑回指 turn/cardId，
+  并补齐工具调用/结果摘录；删除后清理 `turns[*].factIds`。原文日志仍完整保留。
+- **抽取通道化**：输出 `{facts, temp, state, remove}`；状态卡仅由含最新轮的批次产出，校验结构 + 来源轮次；
+  修复携带缺失字段与原卡且 `retries=0`；兜底卡显式记录 source/fallback，不再伪装正常卡。
+- **发现与视图**：归档 marker、静态说明、工具描述给出恒定指针 `knowledge_read("__current__")`；不注入状态内容。
+  临时/当前标签与更新时间可见；索引缓存提示明确可能落后于刚写入的条目。

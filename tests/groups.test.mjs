@@ -78,7 +78,7 @@ test('小碎段合并：< minGroupTokens 的中间段并入相邻段', () => {
   }
 })
 
-test('groupStats / groupIdOf / groupAnchors / groupHash', () => {
+test('groupStats / groupIdOf / groupAnchors', () => {
   const group = { turn: 3, units: [unit(1), unit(2, { tokens: 500 })] }
   const stats = groups.groupStats(group)
   assert.equal(stats.tokens, 1500)
@@ -89,8 +89,6 @@ test('groupStats / groupIdOf / groupAnchors / groupHash', () => {
   assert.ok(stats.preview.includes('preview 1'))
   assert.equal(groups.groupIdOf(group), 'g-u-1')
   assert.deepEqual(groups.groupAnchors(group), ['u-1', 'u-2'])
-  assert.equal(groups.groupHash(group), groups.groupHash({ turn: 3, units: [unit(1), unit(2, { tokens: 500 })] }))
-  assert.notEqual(groups.groupHash(group), groups.groupHash({ turn: 3, units: [unit(1)] }))
 })
 
 test('isGroupPinned：每个单元血统都在 pin 集合才算固定', () => {

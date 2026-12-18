@@ -18,7 +18,10 @@ const HOME = mkdtempSync(join(tmpdir(), 'context-manager-v2-'))
 process.env.DSH_HOME = HOME
 
 const { Context } = await import('@deepseek-ai/cordis')
-const sessionModule = await import('@deepseek-ai/dsh-session')
+const { buildSessionHeader } = await import('@deepseek-ai/dsh-session')
+const { brandString } = await import('@deepseek-ai/dsh-brand')
+const sessionStoreModule = await import('@deepseek-ai/dsh-session-store')
+const sessionDataModule = await import('@deepseek-ai/dsh-session-data-persisted')
 const projectionModule = await import('@deepseek-ai/dsh-session-projection')
 const tokenMeterModule = await import('@deepseek-ai/dsh-token-meter')
 const llm = await import('@deepseek-ai/dsh-llm')
@@ -26,7 +29,7 @@ const { createActions, resolveConfig } = await import('../lib/actions.js')
 const { StateStore } = await import('../lib/store.js')
 const groupsModule = await import('../lib/groups.js')
 
-const { SessionId, canonicalHeader } = sessionModule
+const { canonicalHeader } = sessionStoreModule
 const quietLog = { info() {}, warn() {}, error() {} }
 
 /** 假扫描器：确定性、不花 token；AI 结果带 importance。 */
@@ -70,8 +73,19 @@ async function createHost() {
   const ctx = new Context()
   await ctx.plugin(projectionModule.default ?? projectionModule)
   await ctx.plugin(tokenMeterModule.default ?? tokenMeterModule)
-  await ctx.plugin(sessionModule.default)
+  await ctx.plugin(sessionDataModule.default ?? sessionDataModule)
+  await ctx.plugin(sessionStoreModule.default)
   return ctx
+}
+
+/** 创建并发布一个实时 Session（当前 DSH 的 prepare/enter/announce 流程）。 */
+async function createSession(ctx, id) {
+  const data = await ctx.sessionData.create(buildSessionHeader(brandString(id)))
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  await data.flush()
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  return session
 }
 
 /** 追加一条 assistant(+工具) 步骤。 */
@@ -103,8 +117,8 @@ function appendStep(session, { turn, step, text, toolCallId, toolResult, usage }
 }
 
 /** 造一段多轮会话：turn1 有 8 个工具步骤 + 最终答复；turn2 简单；turn3 一个工具步骤。 */
-function seedConversation(ctx, id = 'v2-session') {
-  const session = ctx.sessions.create(SessionId(id))
+async function seedConversation(ctx, id = 'v2-session') {
+  const session = await createSession(ctx, id)
   session.append('request/header', { header: canonicalHeader({ config: { provider: 'mock', model: 'mock' } }), reason: 'initial' })
   session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: 200_000 })
 
@@ -177,7 +191,7 @@ function seedConversation(ctx, id = 'v2-session') {
   return session
 }
 
-// 绝大多数用例显式调用 scanNow；默认关闭“打开面板自动分析”，避免 track 时后台扫描抢跑。
+// 绝大多数用例显式调用 scanNow；默认关闭 autoScanOnOpen（兼容配置），避免 track 时后台扫描抢跑。
 const makeActions = (ctx, config = {}) => createActions({ ctx, store: new StateStore(quietLog), scanner, config: { autoScanOnOpen: false, ...config }, log: quietLog })
 const appendOriginCount = session => session.snapshotEvents().filter(event => event.surfaceOp === 'append').length
 const projectedTokensOf = (ctx, session) => {
@@ -194,7 +208,7 @@ const priceMapOf = (ctx, session) => {
 test('分组：每轮 3~6 张阶段卡，开头用户请求合并、结尾最终答复独立，总数远小于步骤数', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v2-groups')
+  const session = await seedConversation(ctx, 'v2-groups')
   const actions = makeActions(ctx, { protectLastTurn: false })
   const status = actions.status(session.id)
   assert.ok(status.counts.units >= 12)
@@ -228,7 +242,7 @@ test('分组：每轮 3~6 张阶段卡，开头用户请求合并、结尾最终
 test('丢弃分组卡：官方影子价格让占用精确下降，原始事件/对话记录不变，托盘显示分组', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v2-drop')
+  const session = await seedConversation(ctx, 'v2-drop')
   const actions = makeActions(ctx)
   const before = actions.status(session.id)
   const target = before.cards.find(card => card.turn === 1 && card.unitCount > 1 && !card.preview.includes('TURN1 REQUEST') && !card.preview.includes('FINAL'))
@@ -269,7 +283,7 @@ test('丢弃分组卡：官方影子价格让占用精确下降，原始事件/�
 test('扫描：AI 结果按分组缓存，importance 透出到卡片', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v2-scan')
+  const session = await seedConversation(ctx, 'v2-scan')
   const actions = makeActions(ctx)
   actions.track(session.id)
   const result = await actions.scanNow(session.id, { manual: true })
@@ -285,7 +299,7 @@ test('扫描：AI 结果按分组缓存，importance 透出到卡片', async t =
 test('扫描集成：真实 lib/scan.js + 假 llm.stream，第二次命中缓存（不重复花钱）', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v2-scan-real')
+  const session = await seedConversation(ctx, 'v2-scan-real')
   const scanModule = await import('../lib/scan.js')
   let llmCalls = 0
   const fakeLlm = {
@@ -368,7 +382,7 @@ test('groups 纯函数：每轮 ≤6 组、leading user 合并、final answer �
 test('P0-3：卡片变化后的过期丢弃必须 409 且不写任何事件（无孤儿 prune）', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v2-stale')
+  const session = await seedConversation(ctx, 'v2-stale')
   const actions = makeActions(ctx)
   const status = actions.status(session.id)
   const target = status.cards.find(card => card.turn === 1 && card.unitCount > 1 && !card.preview.includes('TURN1 REQUEST'))
@@ -390,7 +404,7 @@ test('P0-3：卡片变化后的过期丢弃必须 409 且不写任何事件（�
 test('P2：用旧单元 id 丢弃两次应幂等（第二次 0 事件）', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v2-unit-idempotent')
+  const session = await seedConversation(ctx, 'v2-unit-idempotent')
   const actions = makeActions(ctx)
   const status = actions.status(session.id)
   // 找一个中间分组里的 assistant 单元 id
@@ -407,7 +421,7 @@ test('P2：用旧单元 id 丢弃两次应幂等（第二次 0 事件）', async
 test('P1 回归：批量丢弃中只要包含一个非法目标，必须 0 写入（先全部校验再写）', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v2-batch-rollback')
+  const session = await seedConversation(ctx, 'v2-batch-rollback')
   const actions = makeActions(ctx)
   const status = actions.status(session.id)
   const valid = status.cards.find(card => card.unitCount > 1)
@@ -422,7 +436,7 @@ test('P1 回归：批量丢弃中只要包含一个非法目标，必须 0 写�
 test('扫描输出被 maxTokens 截断时：抢救完整对象 + 显式关 reasoning + 给足 maxTokens', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v2-scan-truncation')
+  const session = await seedConversation(ctx, 'v2-scan-truncation')
   const scanModule = await import('../lib/scan.js')
 
   // 1) 截断 JSON：已闭合的对象应被抢救，未闭合的 id 进 invalid（调用方兜底），不再整批失败。
@@ -465,7 +479,7 @@ test('扫描输出被 maxTokens 截断时：抢救完整对象 + 显式关 reaso
 test('v3 保护：最近一轮卡片默认不可丢（409 PROTECTED），可配置关闭', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v3-protect')
+  const session = await seedConversation(ctx, 'v3-protect')
   const actions = makeActions(ctx) // 默认 protectLastTurn: true
   const status = actions.status(session.id)
   const maxTurn = status.maxTurn
@@ -493,7 +507,7 @@ test('v3 保护：最近一轮卡片默认不可丢（409 PROTECTED），可配�
 test('v3 语义修正：当前轮卡片即使 AI 判 noisy 也降级为 keep；旧轮保持 noisy', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v3-noisy-fix')
+  const session = await seedConversation(ctx, 'v3-noisy-fix')
   const scanModule = await import('../lib/scan.js')
   const noisyScanner = {
     cardHash: card => createHash('sha1').update(`v3|${card.id}|${card.tokens}|${card.unitCount}|${card.preview}`).digest('hex').slice(0, 16),
@@ -532,7 +546,7 @@ test('v3 语义修正：当前轮卡片即使 AI 判 noisy 也降级为 keep；�
 test('v3 轮询缓存：未变化时 status 复用同一结果；surface/状态变化后失效', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v3-status-cache')
+  const session = await seedConversation(ctx, 'v3-status-cache')
   const actions = makeActions(ctx)
   const first = actions.status(session.id)
   const second = actions.status(session.id)
@@ -569,7 +583,7 @@ test('v3 扫描采样：超大阶段卡的扫描输入要采样多个单元首�
 test('v3 轮询缓存不能掩盖扫描动态状态：scanning/waitingForIdle/progress 变化时 status 必须实时', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v3-scan-visible')
+  const session = await seedConversation(ctx, 'v3-scan-visible')
   let agentStatus = 'running'
   const fakeAgents = { get: () => ({ status: agentStatus }) }
   let release = null
@@ -619,7 +633,7 @@ test('v3 轮询缓存不能掩盖扫描动态状态：scanning/waitingForIdle/pr
 test('v4 context_recall query：按关键词搜索已精简/保留卡片；cardIds 优先', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v4-recall-query')
+  const session = await seedConversation(ctx, 'v4-recall-query')
   const actions = makeActions(ctx)
   const status = actions.status(session.id)
   const target = status.cards.find(card => card.turn === 1 && card.unitCount > 1 && card.preview.includes('TURN1'))
@@ -639,7 +653,7 @@ test('v4 context_recall query：按关键词搜索已精简/保留卡片；cardI
 test('P3 修复：溢出（used>window）时 plan 百分比统一 clamp 到 100，不可达文案不出现 >100%', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = ctx.sessions.create(SessionId('v4-overflow'))
+  const session = await createSession(ctx, 'v4-overflow')
   session.append('request/header', { header: canonicalHeader({ config: { provider: 'mock', model: 'mock' } }), reason: 'initial' })
   session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: 10_000 })
   session.append('turn/start', { turn: 1 })
@@ -667,7 +681,7 @@ test('P3 修复：溢出（used>window）时 plan 百分比统一 clamp 到 100�
 test('v10 规则型重要度：项目整体指示（首条用户请求）即使 AI 判 noisy/keep 也必须是 important 且优先常驻', async t => {
   const ctx = await createHost()
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
-  const session = seedConversation(ctx, 'v10-project-directive')
+  const session = await seedConversation(ctx, 'v10-project-directive')
   const captured = []
   const noisyScanner = {
     cardHash: card => JSON.stringify([card.id, card.tokens, card.unitCount, card.preview, card.firstUserRequest === true]),

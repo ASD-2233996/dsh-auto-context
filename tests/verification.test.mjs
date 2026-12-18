@@ -15,7 +15,7 @@
  * - 固定（pins）按单元血统持久化；扫描要等 agent 空闲（beforeBatch）且只缓存 AI 结果。
  *
  * 覆盖：GroupCard 契约 / 分组规则与纯函数 / 批量与全量丢弃 /
- * 固定重要信息 / 丢弃后再增长 / 状态文件与日志重建 / 审计 / 扫描 / API 安全 / 信息泄露与
+ * 固定重要信息 / 丢弃后再增长 / 状态文件与日志重建 / 审计 / 扫描 / 接口面收敛 / 信息泄露与
  * 限额 / 幂等与错误码 / impl 装配 / 自动分析 / 配置与规范化。
  *
  * 另有 2 个「P0 回归」用例（标 [P0]），断言（当前 lib 可能红的）关键不变量：
@@ -27,9 +27,9 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
+import { join } from 'node:path'
 
 // 与产品测试隔离：DSH_HOME 指到临时目录，绝不写 ~/.dsh。
 const HOME = mkdtempSync(join(tmpdir(), 'context-manager-v2-verification-'))
@@ -39,7 +39,10 @@ after(() => {
 })
 
 const { Context } = await import('@deepseek-ai/cordis')
-const sessionModule = await import('@deepseek-ai/dsh-session')
+const { buildSessionHeader } = await import('@deepseek-ai/dsh-session')
+const { brandString } = await import('@deepseek-ai/dsh-brand')
+const sessionStoreModule = await import('@deepseek-ai/dsh-session-store')
+const sessionDataModule = await import('@deepseek-ai/dsh-session-data-persisted')
 const projectionModule = await import('@deepseek-ai/dsh-session-projection')
 const tokenMeterModule = await import('@deepseek-ai/dsh-token-meter')
 const llm = await import('@deepseek-ai/dsh-llm')
@@ -47,10 +50,7 @@ const { createActions, resolveConfig, DEFAULT_CONFIG } = await import('../lib/ac
 const storeModule = await import('../lib/store.js')
 const {
   StateStore,
-  stateFile,
-  backupFile,
   auditFile,
-  sessionsDir,
   STATE_VERSION,
   normalizeState,
   initialSessionState,
@@ -66,9 +66,8 @@ const {
 const segments = await import('../lib/segments.js')
 const { AppError, RECALL_TOOL_NAME } = await import('../lib/util.js')
 const scanModule = await import('../lib/scan.js')
-const archiveModule = await import('../lib/kg-archive.js')
 
-const { SessionId, canonicalHeader } = sessionModule
+const { canonicalHeader } = sessionStoreModule
 const quietLog = { info() {}, warn() {}, error() {} }
 
 /* -------------------------------------------------------------------------- */
@@ -89,8 +88,19 @@ async function createHost() {
   const ctx = new Context()
   await ctx.plugin(projectionModule.default ?? projectionModule)
   await ctx.plugin(tokenMeterModule.default ?? tokenMeterModule)
-  await ctx.plugin(sessionModule.default)
+  await ctx.plugin(sessionDataModule.default ?? sessionDataModule)
+  await ctx.plugin(sessionStoreModule.default)
   return ctx
+}
+
+/** 创建并发布一个实时 Session（当前 DSH 的 prepare/enter/announce 流程）。 */
+async function createSession(ctx, id) {
+  const data = await ctx.sessionData.create(buildSessionHeader(brandString(id)))
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  await data.flush()
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  return session
 }
 
 /** 纯文本 block。 */
@@ -163,8 +173,7 @@ function makeFakeLlm({ importanceOf, kindOf, reasonOf, titleOf, summaryOf } = {}
 
 /** 组装 actions（业务层）。 */
 function makeActions(ctx, { scanner = fallbackScanner, config = {}, llmService, store, graph, extractor, kgStore, archive } = {}) {
-  // v8：默认关闭「打开面板自动分析」，避免旧用例的 track/手动扫描被后台自动扫描干扰；
-  // v8 自动分析行为由用例 45 用显式 autoScanOnOpen:true 覆盖。
+  // 默认关闭 autoScanOnOpen（兼容配置，无界面后无调用入口），避免旧用例的 track/手动扫描被后台自动扫描干扰。
   const effectiveConfig = { autoScanOnOpen: false, ...config }
   const stateStore = store ?? new StateStore(quietLog)
   const ctxView = {
@@ -286,9 +295,6 @@ function kgFact(id, overrides = {}) {
   }
 }
 
-/** v3 起默认保护当前轮；需要丢弃末轮卡的 v2 回归用例显式关闭保护。 */
-const FREE_PROTECT = { protectLastTurn: false }
-
 /** 追加一个 assistant 步骤（可带工具调用/结果/usage）。 */
 function appendStep(session, { turn, step, body, toolCallId, toolResult, usage }) {
   session.append('step/start', { turn, step })
@@ -322,8 +328,8 @@ function appendStep(session, { turn, step, body, toolCallId, toolResult, usage }
  * turn1 = 用户请求 + steps 个工具步 + 纯文本最终答复。
  * 默认 steps=8 / resultRepeat=900 → 默认 8K 预算下每轮 5 张阶段卡。
  */
-function seedRich(ctx, id, { steps = 8, resultRepeat = 900 } = {}) {
-  const session = ctx.sessions.create(SessionId(id))
+async function seedRich(ctx, id, { steps = 8, resultRepeat = 900 } = {}) {
+  const session = await createSession(ctx, id)
   session.append('request/header', {
     header: canonicalHeader({ config: { provider: 'mock', model: 'mock' } }),
     reason: 'initial',
@@ -362,9 +368,6 @@ function seedRich(ctx, id, { steps = 8, resultRepeat = 900 } = {}) {
   return session
 }
 
-/** 超长输出会话：8 个超大 tool/result（最后一个尾部埋秘密标记），用于限额/泄露测试。 */
-
-
 /** 追加一个简单轮次：user 请求 + 纯文本 assistant 最终答复（= 2 张卡）。 */
 function appendSimpleTurn(session, turn) {
   session.append('turn/start', { turn })
@@ -386,9 +389,9 @@ function appendSimpleTurn(session, turn) {
   session.append('turn/end', { turn, reason: { kind: 'completed' } })
 }
 
-/** 多轮简单会话（每轮 2 张卡，用于撤销栈上限等）。 */
-function seedSimpleTurns(ctx, id, turns) {
-  const session = ctx.sessions.create(SessionId(id))
+/** 多轮简单会话（每轮 2 张卡）。 */
+async function seedSimpleTurns(ctx, id, turns) {
+  const session = await createSession(ctx, id)
   session.append('request/header', {
     header: canonicalHeader({ config: { provider: 'mock', model: 'mock' } }),
     reason: 'initial',
@@ -402,8 +405,8 @@ function seedSimpleTurns(ctx, id, turns) {
  * 真实形状会话：每个 step 前 append 一条变化的 system/message（agent-loop 对
  * in-history 模型的正常行为），用于 P0 回归「分组跨固定区节点」。
  */
-function seedSystemUpdates(ctx, id, { steps = 4 } = {}) {
-  const session = ctx.sessions.create(SessionId(id))
+async function seedSystemUpdates(ctx, id, { steps = 4 } = {}) {
+  const session = await createSession(ctx, id)
   session.append('request/header', {
     header: canonicalHeader({ config: { provider: 'mock', model: 'mock' } }),
     reason: 'initial',
@@ -520,15 +523,6 @@ function appendOriginCount(session) {
   return session.snapshotEvents().filter(event => event.surfaceOp === 'append').length
 }
 
-/** 读审计文本（文件不存在返回空串，避免隔离运行时 ENOENT）。 */
-function auditText() {
-  try {
-    return readFileSync(auditFile(), 'utf8')
-  } catch {
-    return ''
-  }
-}
-
 /** 没有配对替换的孤儿 compaction/prune（事务失败污染日志的证据）。 */
 function orphanPrunes(session, sinceSeq = 0) {
   const events = session.snapshotEvents()
@@ -609,7 +603,7 @@ function cardsByTurn(cards) {
 
 test('1. GroupCard 契约：字段完整、counts 正确、每轮 ≤6、固定区单独列出', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-v3-contract')
+  const session = await seedRich(ctx, 'verify-v3-contract')
   appendSimpleTurn(session, 2) // 两轮：turn1 历史轮可丢、turn2 当前轮受保护
   const actions = makeActions(ctx)
   try {
@@ -758,7 +752,7 @@ test('1. GroupCard 契约：字段完整、counts 正确、每轮 ≤6、固定�
 
 test('1b. API 面收敛：撤销/恢复/人工操作入口与 status 前端专用字段已删除，后台自动化是唯一路径', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-api-surface')
+  const session = await seedRich(ctx, 'verify-api-surface')
   const actions = makeActions(ctx)
   try {
     for (const name of ['undo', 'restoreCards', 'restoreGroup', 'pinGroup', 'setImportance', 'setSetting']) {
@@ -814,7 +808,7 @@ function assertGroupCardShape(card) {
 
 test('2. 分组规则：leading 用户请求合并、final answer 独立、中间按预算、按轮分组、确定性', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-v2-grouping')
+  const session = await seedRich(ctx, 'verify-v2-grouping')
   const actions = makeActions(ctx)
   try {
     const status = actions.status(session.id)
@@ -948,7 +942,7 @@ test('3. groups 纯函数：确定性/不丢单元/≤max/groupIdOf/小段合并
 
 test('4. 批量丢弃：一张卡一次 prune+replace、逐对相邻、ΔsurfaceTokens === Σ卡价−Σ占位价', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-v2-batch-drop')
+  const session = await seedRich(ctx, 'verify-v2-batch-drop')
   const actions = makeActions(ctx, { config: { protectLastTurn: false } })
   try {
     const before = actions.status(session.id)
@@ -1041,7 +1035,7 @@ test('4. 批量丢弃：一张卡一次 prune+replace、逐对相邻、Δsurface
 
 test('4b. 批量丢弃必须原子：一次 drop 多张节点数不同的卡时全部成功（或失败时 0 写入），不得部分写入', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-v2-batch-atomic')
+  const session = await seedRich(ctx, 'verify-v2-batch-atomic')
   const actions = makeActions(ctx, { config: { protectLastTurn: false } })
   try {
     const status = actions.status(session.id)
@@ -1075,13 +1069,9 @@ test('4b. 批量丢弃必须原子：一次 drop 多张节点数不同的卡时�
   }
 })
 
-/* -------------------------------------------------------------------------- */
-/* 5. 全部丢弃 + 全部恢复                                                       */
-/* -------------------------------------------------------------------------- */
-
 test('9. [P0] 固定区 system/message 夹在单元之间（真实 in-history 形状）：分组切片合法、组可丢弃、记账含 system 价、无孤儿 prune', async () => {
   const ctx = await createHost()
-  const session = seedSystemUpdates(ctx, 'verify-v2-system-updates', { steps: 4 })
+  const session = await seedSystemUpdates(ctx, 'verify-v2-system-updates', { steps: 4 })
   const actions = makeActions(ctx, { config: { protectLastTurn: false } })
   try {
     const status = actions.status(session.id)
@@ -1138,13 +1128,9 @@ test('9. [P0] 固定区 system/message 夹在单元之间（真实 in-history �
   }
 })
 
-/* -------------------------------------------------------------------------- */
-/* 10. [P0] 恢复后的重组                                                       */
-/* -------------------------------------------------------------------------- */
-
 test('11. 丢弃后继续增长：新轮阶段卡/托盘/占用增量正确，新卡可丢弃', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-v2-grow', { steps: 6, resultRepeat: 300 })
+  const session = await seedRich(ctx, 'verify-v2-grow', { steps: 6, resultRepeat: 300 })
   const actions = makeActions(ctx, { config: { protectLastTurn: false } })
   try {
     const initial = actions.status(session.id)
@@ -1210,13 +1196,9 @@ test('11. 丢弃后继续增长：新轮阶段卡/托盘/占用增量正确，�
   }
 })
 
-/* -------------------------------------------------------------------------- */
-/* 12. 状态文件 + 日志重建                                                      */
-/* -------------------------------------------------------------------------- */
-
 test('14. 扫描：选项契约、beforeBatch 等 agent 空闲后才调模型、importance 透出、只持久化 AI、二次命中缓存', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-v2-scan', { steps: 5, resultRepeat: 60 })
+  const session = await seedRich(ctx, 'verify-v2-scan', { steps: 5, resultRepeat: 60 })
   const store = new StateStore(quietLog)
   const spy = { options: null }
   const spyScanner = {
@@ -1331,7 +1313,7 @@ test('15. 扫描健壮性：fallback 不落缓存（下次可重试）、abort �
   // ---- fallback 不落缓存 ----
   {
     const ctx = await createHost()
-    const session = seedRich(ctx, 'verify-v2-scan-fallback', { steps: 4, resultRepeat: 40 })
+    const session = await seedRich(ctx, 'verify-v2-scan-fallback', { steps: 4, resultRepeat: 40 })
     const store = new StateStore(quietLog)
     let badCalls = 0
     const badLlm = {
@@ -1387,7 +1369,7 @@ test('15. 扫描健壮性：fallback 不落缓存（下次可重试）、abort �
   // ---- abort：抛出且不写 analysis ----
   {
     const ctx = await createHost()
-    const session = seedRich(ctx, 'verify-v2-scan-abort', { steps: 4, resultRepeat: 40 })
+    const session = await seedRich(ctx, 'verify-v2-scan-abort', { steps: 4, resultRepeat: 40 })
     const store = new StateStore(quietLog)
     const hangingLlm = {
       async *stream(options) {
@@ -1429,7 +1411,7 @@ test('15. 扫描健壮性：fallback 不落缓存（下次可重试）、abort �
   // ---- agent 长期 busy → BUSY 409（不调模型、不写 analysis）----
   {
     const ctx = await createHost()
-    const session = seedRich(ctx, 'verify-v2-scan-busy', { steps: 3, resultRepeat: 20 })
+    const session = await seedRich(ctx, 'verify-v2-scan-busy', { steps: 3, resultRepeat: 20 })
     const store = new StateStore(quietLog)
     const ctxView = {
       sessions: ctx.sessions,
@@ -1460,13 +1442,9 @@ test('15. 扫描健壮性：fallback 不落缓存（下次可重试）、abort �
   }
 })
 
-/* -------------------------------------------------------------------------- */
-/* 16. API 安全与 /pin                                                         */
-/* -------------------------------------------------------------------------- */
-
 test('20. impl 装配：工具/session 监听/effects、dispose 清理 timer、自动分析', async () => {
   const realCtx = await createHost()
-  const session = seedRich(realCtx, 'verify-v2-impl', { steps: 4, resultRepeat: 300 })
+  const session = await seedRich(realCtx, 'verify-v2-impl', { steps: 4, resultRepeat: 300 })
   const fakeLlm = makeFakeLlm()
   const makeFakeCtx = () => {
     const routes = []
@@ -1562,10 +1540,6 @@ test('20. impl 装配：工具/session 监听/effects、dispose 清理 timer、�
   }
 })
 
-/* -------------------------------------------------------------------------- */
-/* 21. 自动分析                                                                */
-/* -------------------------------------------------------------------------- */
-
 test('22. 配置归一化与状态规范化：scan/group 浅合并、非法值回落、STATE_VERSION、normalizeState', () => {
   const resolved = resolveConfig({
     previewChars: 0,
@@ -1634,13 +1608,9 @@ test('22. 配置归一化与状态规范化：scan/group 浅合并、非法值�
   assert.equal(normalizeState('s-1', 'garbage').sessionId, 's-1')
 })
 
-/* -------------------------------------------------------------------------- */
-/* 23. AI 重要信息自动常驻（autoPin / dismissedPins）                            */
-/* -------------------------------------------------------------------------- */
-
 test('26. v12 当前轮语义：当前轮不出现 noisy（保护 + kind 一致性）；历史轮 process/tool/noise 保持 noisy；旧缓存 noisy 展示层按 kind/保护修正；关闭保护后 process/tool 卡恢复 noisy', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-v3-noisy', { steps: 4, resultRepeat: 100 })
+  const session = await seedRich(ctx, 'verify-v3-noisy', { steps: 4, resultRepeat: 100 })
   appendSimpleTurn(session, 2)
   // 追加第 3 轮：用户请求 + 工具步骤（process/tool 类，便于验证“关闭保护后恢复 noisy”）。
   session.append('turn/start', { turn: 3 })
@@ -1733,13 +1703,9 @@ test('26. v12 当前轮语义：当前轮不出现 noisy（保护 + kind 一致�
   }
 })
 
-/* -------------------------------------------------------------------------- */
-/* 27. 批量混合：pinned / protected / 未知                                      */
-/* -------------------------------------------------------------------------- */
-
 test('29. 扫描采样：默认 700 预算下大卡预览也保留首段/中间省略/末段，2000 预算同样保留，且每行单行受总预算约束', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-v3-scan-sampling', { steps: 12, resultRepeat: 300 })
+  const session = await seedRich(ctx, 'verify-v3-scan-sampling', { steps: 12, resultRepeat: 300 })
   const makeSpy = () => {
     const spy = { options: null }
     return {
@@ -1815,13 +1781,9 @@ test('29. 扫描采样：默认 700 预算下大卡预览也保留首段/中间�
   }
 })
 
-/* -------------------------------------------------------------------------- */
-/* 30. 常驻上限 maxPinned                                                      */
-/* -------------------------------------------------------------------------- */
-
 test('51. v11 扫描输入透传 firstUserRequest/hasUserRequest 且 hash 稳定；二次扫描命中缓存不再调用模型', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-v11-scan-flags', { steps: 4, resultRepeat: 60 })
+  const session = await seedRich(ctx, 'verify-v11-scan-flags', { steps: 4, resultRepeat: 60 })
   appendSimpleTurn(session, 2)
   const seen = []
   const spyScanner = {
@@ -1876,7 +1838,7 @@ test('51. v11 扫描输入透传 firstUserRequest/hasUserRequest 且 hash 稳定
 
 test('52. v11 fallback 规则：未扫描时首条用户请求立即 important/rule；其它用户请求 hasUserRequest=true 但不因“长用户消息”升级 important', async () => {
   const ctx = await createHost()
-  const session = seedRich(ctx, 'verify-v11-fallback-rule', { steps: 4, resultRepeat: 60 })
+  const session = await seedRich(ctx, 'verify-v11-fallback-rule', { steps: 4, resultRepeat: 60 })
   appendSimpleTurn(session, 2)
   const actions = makeActions(ctx)
   try {
@@ -1919,7 +1881,7 @@ test('53. v12 一致性硬规则：AI 输出 process+important→keep、directiv
     assert.ok(!/\s{2,}/u.test(card.importanceReason), `${label} importanceReason 应折叠空白`)
   }
   const runScenario = async (id, { importance, kind, reason }) => {
-    const session = seedRich(ctx, id, { steps: 3, resultRepeat: 40 })
+    const session = await seedRich(ctx, id, { steps: 3, resultRepeat: 40 })
     const actions = makeActions(ctx, {
       scanner: scanModule,
       llmService: makeFakeLlm({
@@ -2007,10 +1969,6 @@ test('53. v12 一致性硬规则：AI 输出 process+important→keep、directiv
     assert.ok(typeof card.importanceReason === 'string' && card.importanceReason.length > 0)
   }
 })
-
-/* -------------------------------------------------------------------------- */
-/* 54. v12 人工纠正（manual override）                                          */
-/* -------------------------------------------------------------------------- */
 
 test('56. v12 真实语义 eval：scan fallback 对 directive/constraint/architecture/decision/deliverable 与 process/tool/noise 的分类合理且一致；PROMPT_VERSION=v4.1', async () => {
   const IMPORTANT_KINDS = ['directive', 'constraint', 'architecture', 'decision', 'deliverable']
@@ -2124,7 +2082,7 @@ test('56. v12 真实语义 eval：scan fallback 对 directive/constraint/archite
 test('57. scan v4.1 后处理边界：强交付特征→deliverable/important、过程特征→process/keep、双特征过程优先、超长/空白/case、通用 reason 具体化、缓存缺字段补齐', async () => {
   const ctx = await createHost()
   const runInspect = async (id, opts, assertion) => {
-    const session = seedRich(ctx, id, { steps: 2, resultRepeat: 30 })
+    const session = await seedRich(ctx, id, { steps: 2, resultRepeat: 30 })
     const fakeLlm = makeFakeLlm({
       importanceOf: () => opts.importance,
       kindOf: () => opts.kind,
@@ -2213,7 +2171,7 @@ test('57. scan v4.1 后处理边界：强交付特征→deliverable/important、
 
   // g) 旧缓存缺 importanceKind/Reason：copyCachedEntry 补齐，wire 不为空且一致；不重复调用模型。
   {
-    const session = seedRich(ctx, 'verify-v131-cache-fill', { steps: 2, resultRepeat: 30 })
+    const session = await seedRich(ctx, 'verify-v131-cache-fill', { steps: 2, resultRepeat: 30 })
     const firstLlm = makeFakeLlm({ importanceOf: () => 'keep', kindOf: () => 'process' })
     const first = makeActions(ctx, { config: { protectLastTurn: false } })
     const firstWithLlm = makeActions(ctx, { scanner: scanModule, llmService: firstLlm, config: { protectLastTurn: false } })
@@ -2272,7 +2230,7 @@ test('58. scan v4.1 真实样本：交付类提升/过程类降级/用户继续�
     const n = match === null ? 0 : Number(match[1])
     return samples[n % samples.length]
   }
-  const session = seedSimpleTurns(ctx, 'verify-v13-samples', 6) // 12 张卡
+  const session = await seedSimpleTurns(ctx, 'verify-v13-samples', 6) // 12 张卡
   const fakeLlm = makeFakeLlm({
     titleOf: (index, id) => sampleOf(id).title,
     importanceOf: (index, id) => sampleOf(id).importance,
@@ -2338,10 +2296,6 @@ test('58. scan v4.1 真实样本：交付类提升/过程类降级/用户继续�
   }
 })
 
-/* -------------------------------------------------------------------------- */
-/* 59. dropped 七字段 wire + drop→restore→setImportance + 旧 state 兼容          */
-/* -------------------------------------------------------------------------- */
-
 test('71. 自动精简：扫描完成后自动检查并记录状态；关闭 autoPrune 时不执行', async () => {
   const ctx = await createHost()
   const idleAgents = { get: () => ({ status: 'idle' }) }
@@ -2366,7 +2320,7 @@ test('71. 自动精简：扫描完成后自动检查并记录状态；关闭 aut
 
   // 默认开启：扫描完成后自动检查占用并记录时间（低占用时 cards=0，不丢任何卡）。
   {
-    const session = seedRich(ctx, 'verify-autoprune-basic', { steps: 4, resultRepeat: 40 })
+    const session = await seedRich(ctx, 'verify-autoprune-basic', { steps: 4, resultRepeat: 40 })
     const { actions } = makeAutoActions({ autoScanAfterTokens: 1, autoScanDebounceMs: 10 })
     try {
       actions.track(session.id)
@@ -2387,7 +2341,7 @@ test('71. 自动精简：扫描完成后自动检查并记录状态；关闭 aut
 
   // 关闭：autoPrune=false 时完全不执行自动精简检查。
   {
-    const session = seedRich(ctx, 'verify-autoprune-off', { steps: 4, resultRepeat: 40 })
+    const session = await seedRich(ctx, 'verify-autoprune-off', { steps: 4, resultRepeat: 40 })
     const { actions } = makeAutoActions({ autoScanAfterTokens: 1, autoScanDebounceMs: 10, autoPrune: false })
     try {
       actions.track(session.id)
@@ -2422,7 +2376,7 @@ test('72. 每轮结束自动精简：低于目标/阈值也会执行一次精简
     log: quietLog,
   })
   try {
-    const session = seedRich(ctx, 'verify-autoprune-every-turn', { steps: 3, resultRepeat: 20 })
+    const session = await seedRich(ctx, 'verify-autoprune-every-turn', { steps: 3, resultRepeat: 20 })
     assert.equal(actions.status(session.id).autoPrune.lastAt, null)
     actions.handleTurnEnd(session)
     const fired = await waitFor(() => actions.status(session.id).autoPrune.lastAt !== null, 3_000)
@@ -2461,7 +2415,7 @@ test('73. 空闲精简：轮末 N 毫秒后无新消息时压到更低空闲水�
     log: quietLog,
   })
   try {
-    const session = seedRich(ctx, 'verify-idle-prune', { steps: 4, resultRepeat: 40 })
+    const session = await seedRich(ctx, 'verify-idle-prune', { steps: 4, resultRepeat: 40 })
     actions.handleTurnEnd(session)
     const fired = await waitFor(() => actions.status(session.id).autoPrune.idle === true, 4_000)
     assert.equal(fired, true, '空闲触发后应记录 idle 标记')
@@ -2476,7 +2430,7 @@ test('73. 空闲精简：轮末 N 毫秒后无新消息时压到更低空闲水�
 
 test('74. 丢卡后 KG 补抽：数据源是原始事件，被精简轮次仍能抽取入库', async () => {
   const ctx = await createHost()
-  const session = seedSimpleTurns(ctx, 'verify-kg-after-drop', 3)
+  const session = await seedSimpleTurns(ctx, 'verify-kg-after-drop', 3)
   const facts = [
     kgFact('fact-drop-1', { statement: '被精简轮次的信息仍进入图谱', source: { turn: 1, cardId: 'turn-1', cardIds: ['turn-1'] } }),
   ]

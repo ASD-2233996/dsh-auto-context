@@ -21,7 +21,10 @@ const HOME = mkdtempSync(join(tmpdir(), 'context-manager-kg-archive-'))
 process.env.DSH_HOME = HOME
 
 const { Context } = await import('@deepseek-ai/cordis')
-const sessionModule = await import('@deepseek-ai/dsh-session')
+const { buildSessionHeader } = await import('@deepseek-ai/dsh-session')
+const { brandString } = await import('@deepseek-ai/dsh-brand')
+const sessionStoreModule = await import('@deepseek-ai/dsh-session-store')
+const sessionDataModule = await import('@deepseek-ai/dsh-session-data-persisted')
 const projectionModule = await import('@deepseek-ai/dsh-session-projection')
 const tokenMeterModule = await import('@deepseek-ai/dsh-token-meter')
 const llm = await import('@deepseek-ai/dsh-llm')
@@ -43,7 +46,7 @@ const {
   validateArchivePlan
 } = await import('../lib/kg-archive.js')
 
-const { SessionId, canonicalHeader } = sessionModule
+const { canonicalHeader } = sessionStoreModule
 
 after(() => { rmSync(HOME, { recursive: true, force: true }) })
 
@@ -56,13 +59,24 @@ async function createHost() {
   const ctx = new Context()
   await ctx.plugin(projectionModule.default ?? projectionModule)
   await ctx.plugin(tokenMeterModule.default ?? tokenMeterModule)
-  await ctx.plugin(sessionModule.default)
+  await ctx.plugin(sessionDataModule.default ?? sessionDataModule)
+  await ctx.plugin(sessionStoreModule.default)
   return ctx
 }
 
+/** 创建并发布一个实时 Session（当前 DSH 的 prepare/enter/announce 流程）。 */
+async function createSession(ctx, id) {
+  const data = await ctx.sessionData.create(buildSessionHeader(brandString(id)))
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  await data.flush()
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  return session
+}
+
 /** 新会话：request header/context + 一个 node0 system prompt（turn 0 里提交）。 */
-function createSession(ctx, id) {
-  const session = ctx.sessions.create(SessionId(id))
+async function openSession(ctx, id) {
+  const session = await createSession(ctx, id)
   session.append('request/header', {
     header: canonicalHeader({ config: { provider: 'mock', model: 'mock' } }),
     reason: 'initial'
@@ -248,7 +262,7 @@ function applyArchivePlan(session, ctx, plan, markerOptions = {}) {
 /** 标准 6 轮会话：turns 1~2 已被旧 marker 折叠，turns 3~6 在 marker 之后。 */
 async function createArchivedConversation(id) {
   const ctx = await createHost()
-  const session = createSession(ctx, id)
+  const session = await openSession(ctx, id)
   appendHeadSystem(session)
   appendTurn(session, { turn: 1, toolCalls: 2 })
   appendTurn(session, { turn: 2 })
@@ -433,7 +447,7 @@ test('selectArchiveRange：无新轮次/无已完成轮/未闭合轮次保留 + 
 
   // 未闭合轮次（正在生成）必须保留 raw：用 turns 1~2 完成 + open turn3 的会话。
   const ctx = await createHost()
-  const open = createSession(ctx, 'select-open')
+  const open = await openSession(ctx, 'select-open')
   appendHeadSystem(open)
   appendTurn(open, { turn: 1 })
   appendTurn(open, { turn: 2 })
@@ -581,7 +595,7 @@ test('validateArchivePlan：替换 node0 system prompt → NODE0', async () => {
 
 test('validateArchivePlan：切点切断 tool-call/result → TOOL_PAIRING', async () => {
   const ctx = await createHost()
-  const session = createSession(ctx, 'validate-pairing')
+  const session = await openSession(ctx, 'validate-pairing')
   appendHeadSystem(session)
   appendTurn(session, { turn: 1, toolCalls: 1 })
   appendTurn(session, { turn: 2 })

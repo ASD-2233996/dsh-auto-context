@@ -1,8 +1,8 @@
 /**
  * context-manager — Host 半装配测试（用假 ctx 直接 apply lib/impl.js）。
  *
- * 覆盖：动态子模块加载、同源路由注册、context_recall 工具注册、session/event
- * 自动分析监听、dispose 清理。不启动 DSH、不启动浏览器。
+ * 覆盖：动态子模块加载、模型工具注册、session/event 自动分析监听、dispose 清理。
+ * 不启动 DSH、不启动浏览器。
  *
  * 运行：node --test tests/impl.test.mjs
  */
@@ -16,20 +16,34 @@ const HOME = mkdtempSync(join(tmpdir(), 'context-manager-impl-'))
 process.env.DSH_HOME = HOME
 
 const { Context } = await import('@deepseek-ai/cordis')
-const sessionModule = await import('@deepseek-ai/dsh-session')
+const { buildSessionHeader } = await import('@deepseek-ai/dsh-session')
+const { brandString } = await import('@deepseek-ai/dsh-brand')
+const sessionStoreModule = await import('@deepseek-ai/dsh-session-store')
+const sessionDataModule = await import('@deepseek-ai/dsh-session-data-persisted')
 const projectionModule = await import('@deepseek-ai/dsh-session-projection')
 const tokenMeterModule = await import('@deepseek-ai/dsh-token-meter')
 const llm = await import('@deepseek-ai/dsh-llm')
 
-const { SessionId, canonicalHeader } = sessionModule
+const { canonicalHeader } = sessionStoreModule
 
 /** 建最小宿主（SessionStore + projection + tokenMeter），返回真实 ctx。 */
 async function createHost() {
   const ctx = new Context()
   await ctx.plugin(projectionModule.default ?? projectionModule)
   await ctx.plugin(tokenMeterModule.default ?? tokenMeterModule)
-  await ctx.plugin(sessionModule.default)
+  await ctx.plugin(sessionDataModule.default ?? sessionDataModule)
+  await ctx.plugin(sessionStoreModule.default)
   return ctx
+}
+
+/** 创建并发布一个实时 Session（当前 DSH 的 prepare/enter/announce 流程）。 */
+async function createSession(ctx, id) {
+  const data = await ctx.sessionData.create(buildSessionHeader(brandString(id)))
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  await data.flush()
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  return session
 }
 
 /** 追加一个完整 turn（user + assistant），供自动分析触发。 */
@@ -54,10 +68,10 @@ function appendTurn(session, turn) {
   session.append('turn/end', { turn, reason: { kind: 'completed' } })
 }
 
-test('impl.apply：注册路由 / 工具 / 监听，并能完成一次手动扫描与自动分析', async t => {
+test('impl.apply：注册工具 / 监听（不注册路由），并能完成一次手动扫描与自动分析', async t => {
   t.after(() => { rmSync(HOME, { recursive: true, force: true }) })
   const realCtx = await createHost()
-  const session = realCtx.sessions.create(SessionId('impl-session'))
+  const session = await createSession(realCtx, 'impl-session')
   session.append('request/header', {
     header: canonicalHeader({ config: { provider: 'mock', model: 'mock' } }),
     reason: 'initial',

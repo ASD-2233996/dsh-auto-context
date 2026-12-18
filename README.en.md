@@ -12,7 +12,8 @@ In the background it splits the history that is about to be sent to the model in
 "stage cards", asks the model to judge the importance of each card, and prunes outdated
 content — **the session log and the human-visible conversation remain complete**. The model
 can recall pruned originals on demand with `context_recall`, and query project-level durable
-facts in a structured knowledge base with five `knowledge_*` tools.
+facts, temporary observations, and the current session's state card in a structured knowledge
+base with five `knowledge_*` tools.
 
 ## What it is for
 
@@ -27,7 +28,7 @@ The classic workaround is a workspace handoff document that every conversation r
 
 **Fully automatic**: nothing to configure or click after installing — no UI, no buttons, no toggles.
 
-> Tested on DeepSeek Harness **0.2.1-rc.2**; other versions are untested. `engines.dsh` declares `>=0.2.0 <0.3.0` for an installation-time version check.
+> Version 1.17.0 is tested on DeepSeek Harness **0.3.0-rc.2**; the previous release was tested on **0.2.1-rc.2**. `engines.dsh` declares `>=0.2.0 <0.4.0` for an installation-time version check.
 
 ## Features
 
@@ -36,12 +37,13 @@ The classic workaround is a workspace handoff document that every conversation r
 - **AI-judged importance** — important / keep / noisy; important cards are pinned automatically, the current turn is always protected.
 - **Safe pruning** — prunes by importance and size, replacing pruned surfaces with a one-line placeholder; the original session events are never deleted.
 - **Structured knowledge base** — older turns are archived into an entry marker and distilled into project-level facts organized as *project → page → section → entry*.
+- **Session state card and temporary observations** — each extraction maintains a per-session state card (`currentTask / pending / lastError / artifacts`) stored separately and overwritten in place; tool/error/active observations are session-scoped, can be removed by the AI or expired after `kgTempKeepTurns`, and deleted entries leave a tombstone so their original evidence can still be retrieved.
 - **Recall on demand** — `context_recall` returns the full original text of pruned cards.
 - **Fail-open** — background failures are logged only; they never block or interrupt the conversation.
 
 ## Install
 
-Requirements: DeepSeek Harness `>=0.2.0 <0.3.0`, Node.js `^22.19.0 || >=24.0.0`.
+Requirements: DeepSeek Harness `>=0.2.0 <0.4.0`, Node.js `^22.19.0 || >=24.0.0`.
 
 ```bash
 # from GitHub
@@ -82,7 +84,7 @@ Override any key in your profile's `cordis.patch.yml` (all keys have safe defaul
 
 ```yaml
 - id: context-manager
-  name: context-manager
+  name: '@asd2233996/dsh-auto-context'
   config:
     autoPrune: true
     autoPruneTargetPercent: 40
@@ -99,6 +101,11 @@ Full key reference: see the Chinese README.
 → `knowledge_evidence(ids)`, plus `context_recall` for pruned originals. All are model tools;
 nothing is exposed to the user interface.
 
+The current session's state card is available through `knowledge_read("__current__")`. Deleted
+temporary entries keep a bounded tombstone, so `knowledge_evidence` can still point back to the
+original user / tool / assistant evidence. State cards and temporary entries are never injected
+into every turn; they only appear when the model queries the knowledge base.
+
 ## Data and privacy
 
 - Writes only to `$DSH_HOME/context-manager/`; never to your workspace.
@@ -112,7 +119,7 @@ npm install
 npm test
 ```
 
-215 test cases covering pruning, archiving, the knowledge base, tools, and host wiring.
+220 test cases covering pruning, archiving, the knowledge base, tools, memory/state cards, and host wiring.
 The host packages (`@deepseek-ai/*`) are pinned in `devDependencies`, so tests run without a
 pre-installed harness.
 

@@ -126,11 +126,12 @@ AI 对每张阶段卡给出三类判定：
 ```xml
 <context-archived from="1" through="9" facts="12" tokens="…">
 更早的 9 轮对话已归档为结构化信息库，原文仍在会话日志中，但不再放入本次上下文。
-需要旧信息时按序调用：knowledge_index → knowledge_digest → knowledge_search → knowledge_evidence。
+需要旧信息时按序调用：knowledge_index 看信息库目录 → knowledge_digest(scope) 看分节摘要 → knowledge_search 检索条目 → knowledge_evidence(ids) 取原文摘录。继续任务前可用 knowledge_read("__current__") 查看本会话当前状态。查过一次后复用结果，不要重复调用 knowledge_index。
+不要假定归档内容已在上下文中，也不要重复询问用户已提供过的信息。
 </context-archived>
 ```
 
-每次请求重发的只是这一行（约 200 token 预算），**不随被归档内容膨胀**——这是"占用一直不高"的根因。
+每次请求重发的只是这一行（基础预算 120 token，可选 pinned 摘要另算），**不随被归档内容膨胀**——这是"占用一直不高"的根因。
 
 ### 5.6 结构化信息库：AI 的长期记忆
 
@@ -148,16 +149,19 @@ AI 对每张阶段卡给出三类判定：
 
 | 工具 | 用途 |
 |---|---|
-| `knowledge_index` | 看信息库目录（16~18 页的概览，约 200 token） |
+| `knowledge_index` | 看信息库目录（每页一行：标题 / 路径 / 分节计数 / 更新时间） |
 | `knowledge_digest(scope)` | 看某个页面的分节摘要 |
-| `knowledge_read(id)` | 读整页全部条目 |
+| `knowledge_read(id)` | 读整页全部条目；`knowledge_read("__current__")` 读当前会话状态卡 |
 | `knowledge_search(query)` | 按关键词找具体事实（兜底） |
-| `knowledge_evidence(ids)` | 取某条事实对应的原文证据 |
+| `knowledge_evidence(ids)` | 取某条事实（含已删除条目的墓碑）对应的原文证据 |
 
 **关键设计**：
 - 信息库按**工作区（cwd）**划分——同一工作区的所有对话共享一份，跨对话积累项目知识；
 - 存储位置 `$DSH_HOME/context-manager/kg/graphs/<projectKey>.json`，**不写用户工作区**；
-- 事实带 `validFrom` / `active` 分节，为未来的"做梦机制"（定期整理去重）预留基础。
+- 事实带 `validFrom`，为未来的"做梦机制"（定期整理去重）预留基础；
+- **当前状态卡独立存放**在 `kg.current[sessionId]`（每会话一张、覆盖写，不占项目 facts），通过 `knowledge_read("__current__")` 读取；
+- **临时观察条目**显式带 `temporary / ownerSessionId / lastSeenTurn`，按会话隔离；后续轮次由 AI `remove` 或超过保留轮数兜底删除，删除前写 `kg.lifecycle` 墓碑，原文证据可按 `source` 回指；
+- 状态卡与临时条目**不注入每轮上下文**，只在模型按需调用知识库工具时出现。
 
 ### 5.7 原文可恢复：永不丢信息
 
@@ -192,24 +196,27 @@ AI 对每张阶段卡给出三类判定：
 ```
 lib/
 ├── index.js       插件入口（稳定身份 shim）
-├── impl.js        装配：路由/工具/系统提示/事件监听
+├── impl.js        装配：模型工具/系统提示/事件监听（无路由）
 ├── actions.js     业务编排：跟踪、扫描、精简、归档、信息库查询
 ├── scan.js        AI 分析：阶段卡重要度分类（LLM）
-├── extract.js     AI 抽取：对话轮次 → 项目级持久事实（LLM）
-├── graph.js       信息库数据核心：facts 存储/合并/序列化
-├── kg-store.js    信息库持久化：原子写、备份、隔离、归一化
+├── extract.js     AI 抽取：对话轮次 → 事实/临时条目/状态卡（LLM）
+├── graph.js       信息库数据核心：facts 归一化/合并/序列化
+├── kg-store.js    信息库持久化：原子写、备份、隔离、归一化（含 current/lifecycle）
 ├── kb.js          信息库视图层：项目 → 页面 → 分节 → 条目
 ├── kb-tools.js    5 个 knowledge_* 模型工具
 ├── kg-archive.js  自动归档：旧轮折叠为信息库入口 marker
+├── state-card.js  状态卡归一化/校验/兜底（纯函数）
+├── temp-memory.js 临时条目会话归属/TTL/墓碑辅助（纯函数）
+├── memory-kinds.js 临时条目与当前状态分节 kind 清单
 ├── recall.js      context_recall 模型工具
-├── segments.js    会话事件 → 阶段卡（纯函数）
-├── groups.js      卡片分组/统计
-├── store.js       会话级状态（防抖/缓存）
+├── segments.js    会话事件 → 卡片模型（纯函数）
+├── groups.js      步骤单元 → 阶段卡（确定性切分）
+├── store.js       每会话派生缓存（AI 结果/自动精简状态/开关）
 └── util.js        通用工具
 ```
 
 **数据流**：
-- 宿主 `turn/end` 事件 → 自动跟踪 → 占用计算 → （按需）AI 分析 → 自动精简 → 自动归档 → AI 抽取事实 → 写信息库；
+- 宿主 `turn/end` 事件 → 自动跟踪 → 占用计算 → （按需）AI 分析 → 自动精简；KG 抽取事实/状态卡 → 自动归档 → 写信息库；
 - 模型侧：系统提示告知信息库存在 → 按需调用 5 个工具 → 检索结果进入上下文。
 
 **依赖**：宿主 dsh 的 `tools` / `sessions` / `tokenMeter` / `sessionProjections` / `llm` / `systemPrompt` 服务；不依赖网络、不依赖数据库、不写用户工作区。
@@ -222,19 +229,20 @@ lib/
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `autoScan` | `true` | 自动分析总开关 |
+| `autoScanOnOpen` | `true` | 兼容保留（无界面后没有调用入口，实际不再生效） |
 | `autoScanAfterTokens` | `10000000` | 累计用量兜底阈值（与占用水位取 OR） |
 | `autoScanDebounceMs` | `2500` | 轮末触发防抖 |
 | `autoPrune` | `true` | 自动精简总开关 |
 | `autoPruneTargetPercent` | `40` | 活跃水位（10~95） |
 | `autoPruneIdleAfterMs` | `300000` | 空闲多久后触发空闲精简（毫秒，0=关闭） |
 | `autoPruneIdleTargetPercent` | `25` | 空闲水位（5~95） |
-| `autoPinMax` | `5` | AI 自动固定的重要信息上限 |
+| `maxPinned` / `autoPinMax` | `100` / `5` | 常驻区与 AI 自动固定上限 |
 | `protectLastTurn` | `true` | 当前轮保护 |
 | `kgEnabled` | `true` | 信息库总开关 |
 | `kgAutoExtract` | `true` | 每轮结束自动抽取事实 |
 | `kgAutoArchive` | `true` | 每轮自动归档旧轮次 |
 | `kgKeepCompletedTurns` | `1` | 归档时保留最近几个已完成轮次 |
+| `kgTempKeepTurns` | `8` | 临时观察条目超过 N 轮未更新则兜底删除 |
 | `kgExtractDebounceMs` | `2000` | 抽取防抖 |
 | `kgMinTurnTokens` | `300` | 太小的轮次跳过抽取 |
 | `kgMaxFacts` | `3000` | 单会话事实上限（超出按价值淘汰） |
@@ -243,7 +251,7 @@ lib/
 
 ## 九、可靠性与安全
 
-- **215 个自动化测试**覆盖：扫描/精简/归档/信息库/工具/宿主装配全链路；
+- **220 个自动化测试**覆盖：扫描/精简/归档/信息库/工具/宿主装配全链路；
 - **失败静默**：任何后台失败（LLM 超时、JSON 坏、被保护卡阻塞）只记日志，**绝不阻塞对话、绝不打扰用户**；
 - **数据安全**：只写 `$DSH_HOME/context-manager/`；原子写 + `.bak` 备份 + 损坏隔离；不写用户工作区、不新增网络请求；
 - **原始会话不可变**：所有精简都是"从后续请求中移出"，原始会话日志与人类可见对话完整保留；
@@ -269,7 +277,7 @@ lib/
 
 ## 十一、演进方向
 
-- **做梦机制**：定期整理信息库（合并重复条目、清理过时事实、归纳跨页主题）——现有 `validFrom` / `active` 分节 / 真实样本已为此就位；
+- **做梦机制**：定期整理信息库（合并重复条目、清理过时事实、归纳跨页主题）——现有 `validFrom` / 当前状态页 / 真实样本已为此就位；
 - **更多 AI 决策点**：让模型参与"何时精简"的判断，进一步减少代码规则；
 - **跨会话知识积累**：信息库已按工作区共享，后续可做项目级知识沉淀的更多利用。
 

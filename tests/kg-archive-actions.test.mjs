@@ -1,5 +1,5 @@
 /**
- * context-manager — 归档执行链路（actions.manualArchive + POST /kg/archive）集成测试。
+ * context-manager — 归档执行链路（actions.manualArchive）集成测试。
  *
  * 用**真实** cordis + SessionStore + token-meter + 真实 kg-store（临时 DSH_HOME）+ 真实
  * kg-archive 模块，端到端验证：
@@ -8,8 +8,7 @@
  * - 成功归档：originals 全保留、surface = system + marker + 最近一轮、token 记账精确、
  *   kg.archive 水位落盘、二次 preview/manualArchive 返回 NO_NEW_TURNS；
  * - 第二个 append 抛错：surface 不变、审计 kg-archive-failed、错误码 ARCHIVE_FAILED；
- * - 模块缺失/KG 关闭的错误码；
- * - POST /kg/archive 的 CSRF / confirm / dryRun / 错误映射 / 方法限制。
+ * - 模块缺失/KG 关闭的错误码。
  *
  * 运行：node --test tests/kg-archive-actions.test.mjs
  */
@@ -23,7 +22,10 @@ const HOME = mkdtempSync(join(tmpdir(), 'context-manager-kg-archive-actions-'))
 process.env.DSH_HOME = HOME
 
 const { Context } = await import('@deepseek-ai/cordis')
-const sessionModule = await import('@deepseek-ai/dsh-session')
+const { buildSessionHeader } = await import('@deepseek-ai/dsh-session')
+const { brandString } = await import('@deepseek-ai/dsh-brand')
+const sessionStoreModule = await import('@deepseek-ai/dsh-session-store')
+const sessionDataModule = await import('@deepseek-ai/dsh-session-data-persisted')
 const projectionModule = await import('@deepseek-ai/dsh-session-projection')
 const tokenMeterModule = await import('@deepseek-ai/dsh-token-meter')
 const llm = await import('@deepseek-ai/dsh-llm')
@@ -31,10 +33,9 @@ const { createActions } = await import('../lib/actions.js')
 const { StateStore, auditFile } = await import('../lib/store.js')
 const kgStore = await import('../lib/kg-store.js')
 const archiveModule = await import('../lib/kg-archive.js')
-const { createRequestHandler, ROUTE_PREFIX } = await import('./support/api-handler.mjs')
 const { AppError } = await import('../lib/util.js')
 
-const { SessionId, canonicalHeader } = sessionModule
+const { canonicalHeader } = sessionStoreModule
 const quietLog = { info() {}, warn() {}, error() {} }
 
 after(() => { rmSync(HOME, { recursive: true, force: true }) })
@@ -48,8 +49,19 @@ async function createHost() {
   const ctx = new Context()
   await ctx.plugin(projectionModule.default ?? projectionModule)
   await ctx.plugin(tokenMeterModule.default ?? tokenMeterModule)
-  await ctx.plugin(sessionModule.default)
+  await ctx.plugin(sessionDataModule.default ?? sessionDataModule)
+  await ctx.plugin(sessionStoreModule.default)
   return ctx
+}
+
+/** 创建并发布一个实时 Session（当前 DSH 的 prepare/enter/announce 流程）。 */
+async function createSession(ctx, id) {
+  const data = await ctx.sessionData.create(buildSessionHeader(brandString(id)))
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  await data.flush()
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  return session
 }
 
 /** 假扫描器（归档链路不触发扫描，但 createActions 需要）。 */
@@ -98,8 +110,8 @@ function createTestActions(ctx, config = {}, deps = {}) {
 }
 
 /** 新会话（含 request header/context）。 */
-function createSession(ctx, id) {
-  const session = ctx.sessions.create(SessionId(id))
+async function openSession(ctx, id) {
+  const session = await createSession(ctx, id)
   session.append('request/header', {
     header: canonicalHeader({ config: { provider: 'mock', model: 'mock' } }),
     reason: 'initial'
@@ -228,7 +240,7 @@ function archivePrefix(session, ctx, { fromTurn = 1, throughTurn }) {
 
 /** 标准 6 轮会话：turns 1~2 已被旧 marker 折叠，turns 3~6 在 marker 之后。 */
 async function buildConversation(ctx, id) {
-  const session = createSession(ctx, id)
+  const session = await openSession(ctx, id)
   appendHeadSystem(session)
   appendTurn(session, { turn: 1, toolCalls: 2 })
   appendTurn(session, { turn: 2 })
@@ -244,8 +256,9 @@ async function buildConversation(ctx, id) {
 function seedTurnStatuses(session, statuses = { 3: 'done', 4: 'done', 5: 'done' }) {
   const project = kgStore.projectKeyOf(session)
   const { state } = kgStore.loadKgState(project.key, project.label, { maxFacts: 3000 })
+  state.turns = state.turns ?? {}
   for (const [turn, status] of Object.entries(statuses)) {
-    kgStore.recordTurnResult(state, Number(turn), { status, hash: `h${turn}`, factIds: [] })
+    state.turns[String(Number(turn))] = { status, hash: `h${turn}`, factIds: [], at: Date.now() }
   }
   kgStore.saveKgState(project.key, state, { maxFacts: 3000 })
   return project
@@ -267,51 +280,6 @@ function auditText() {
   } catch {
     return ''
   }
-}
-
-/* -------------------------------------------------------------------------- */
-/* HTTP 假 req/res                                                             */
-/* -------------------------------------------------------------------------- */
-
-class FakeRequest {
-  constructor(method, url, headers = {}, body = null) {
-    this.method = method
-    this.url = url
-    this.headers = headers
-    this.body = body
-  }
-
-  async *[Symbol.asyncIterator]() {
-    if (this.body !== null) yield Buffer.from(this.body)
-  }
-}
-
-class FakeResponse {
-  constructor() {
-    this.statusCode = 200
-    this.headers = {}
-    this.chunks = []
-    this.ended = false
-  }
-
-  setHeader(name, value) { this.headers[String(name).toLowerCase()] = value }
-  end(chunk) {
-    if (chunk !== undefined && chunk !== null) this.chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    this.ended = true
-  }
-
-  get body() { return Buffer.concat(this.chunks).toString('utf8') }
-  json() { return JSON.parse(this.body) }
-}
-
-const postHeaders = { 'x-context-manager': '1', 'content-type': 'application/json' }
-
-/** 调用一次 HTTP handler。 */
-async function call(handler, method, url, { headers = {}, body = null } = {}) {
-  const req = new FakeRequest(method, url, headers, body)
-  const res = new FakeResponse()
-  await handler(req, res)
-  return { status: res.statusCode, body: res.json(), response: res }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -563,119 +531,4 @@ test('manualArchive：archive 模块缺失 → ARCHIVE_UNAVAILABLE；kgEnabled:f
     () => disabled.manualArchive(session2.id, { dryRun: true }),
     error => error instanceof AppError && error.code === 'KG_DISABLED' && error.status === 409
   )
-})
-
-/* -------------------------------------------------------------------------- */
-/* 6) HTTP API：POST /kg/archive                                                */
-/* -------------------------------------------------------------------------- */
-
-test('POST /kg/archive：CSRF 头 / confirm 语义 / dryRun / 成功 200', async (t) => {
-  const ctx = await createHost()
-  const session = await buildConversation(ctx, 'archive-actions-api')
-  seedTurnStatuses(session)
-  const actions = createTestActions(ctx)
-  const handler = createRequestHandler(actions, quietLog)
-  t.after(() => { actions.dispose() })
-
-  // 缺 CSRF 头 → 403。
-  const forbidden = await call(handler, 'POST', `${ROUTE_PREFIX}/kg/archive`, {
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId: session.id, confirm: true })
-  })
-  assert.equal(forbidden.status, 403)
-  assert.equal(forbidden.body.error.code, 'FORBIDDEN')
-
-  // GET → 405。
-  const get = await call(handler, 'GET', `${ROUTE_PREFIX}/kg/archive?sessionId=${session.id}`)
-  assert.equal(get.status, 405)
-
-  // 缺 confirm → 400 BAD_BODY。
-  const noConfirm = await call(handler, 'POST', `${ROUTE_PREFIX}/kg/archive`, {
-    headers: postHeaders,
-    body: JSON.stringify({ sessionId: session.id })
-  })
-  assert.equal(noConfirm.status, 400)
-  assert.equal(noConfirm.body.error.code, 'BAD_BODY')
-  assert.ok(noConfirm.body.error.message.includes('confirm'))
-
-  // dryRun=true → 200，只预览。
-  const dryRun = await call(handler, 'POST', `${ROUTE_PREFIX}/kg/archive`, {
-    headers: postHeaders,
-    body: JSON.stringify({ sessionId: session.id, dryRun: true })
-  })
-  assert.equal(dryRun.status, 200)
-  assert.equal(dryRun.body.ok, true)
-  assert.equal(dryRun.body.result.dryRun, true)
-  assert.equal(dryRun.body.result.replaced, false)
-  assert.equal(dryRun.body.result.replaceable, true)
-  assert.equal(loadKg(session).archive.archivedThroughTurn, null)
-
-  // confirm=true → 200，真正归档。
-  const confirm = await call(handler, 'POST', `${ROUTE_PREFIX}/kg/archive`, {
-    headers: postHeaders,
-    body: JSON.stringify({ sessionId: session.id, confirm: true })
-  })
-  assert.equal(confirm.status, 200)
-  assert.equal(confirm.body.ok, true)
-  assert.equal(confirm.body.result.replaced, true)
-  assert.equal(confirm.body.result.throughTurn, 5)
-  assert.equal(loadKg(session).archive.archivedThroughTurn, 5)
-
-  // 归档后再次 confirm → 200（不可替换返回 preview 形状，而不是错误）。
-  const again = await call(handler, 'POST', `${ROUTE_PREFIX}/kg/archive`, {
-    headers: postHeaders,
-    body: JSON.stringify({ sessionId: session.id, confirm: true })
-  })
-  assert.equal(again.status, 200)
-  assert.equal(again.body.result.replaced, false)
-  assert.equal(again.body.result.reason, archiveModule.ARCHIVE_SKIP_REASON.NO_NEW_TURNS)
-})
-
-test('POST /kg/archive：dryRun/confirm 类型校验、未索引轮 409 ARCHIVE_BLOCKED detail.failures 透传', async (t) => {
-  const ctx = await createHost()
-  const session = await buildConversation(ctx, 'archive-actions-api-blocked')
-  seedTurnStatuses(session, { 3: 'done', 4: 'failed', 5: 'done' })
-  const actions = createTestActions(ctx)
-  const handler = createRequestHandler(actions, quietLog)
-  t.after(() => { actions.dispose() })
-
-  const badType = await call(handler, 'POST', `${ROUTE_PREFIX}/kg/archive`, {
-    headers: postHeaders,
-    body: JSON.stringify({ sessionId: session.id, dryRun: 'yes' })
-  })
-  assert.equal(badType.status, 400)
-  assert.equal(badType.body.error.code, 'BAD_BODY')
-
-  const blocked = await call(handler, 'POST', `${ROUTE_PREFIX}/kg/archive`, {
-    headers: postHeaders,
-    body: JSON.stringify({ sessionId: session.id, confirm: true })
-  })
-  assert.equal(blocked.status, 409)
-  assert.equal(blocked.body.error.code, 'ARCHIVE_BLOCKED')
-  assert.ok(Array.isArray(blocked.body.error.detail.failures))
-  assert.ok(blocked.body.error.detail.failures.some(failure => failure.code === archiveModule.ARCHIVE_FAILURE.TURN_NOT_INDEXED))
-  assert.equal(loadKg(session).archive.archivedThroughTurn, null)
-})
-
-test('POST /kg/archive：未知 sessionId → 409、未知路由 → 404、错误体形状统一', async (t) => {
-  const ctx = await createHost()
-  const actions = createTestActions(ctx)
-  const handler = createRequestHandler(actions, quietLog)
-  t.after(() => { actions.dispose() })
-
-  const missing = await call(handler, 'POST', `${ROUTE_PREFIX}/kg/archive`, {
-    headers: postHeaders,
-    body: JSON.stringify({ sessionId: 'no-such-session', confirm: true })
-  })
-  assert.equal(missing.status, 409)
-  assert.equal(missing.body.ok, false)
-  assert.equal(typeof missing.body.error.code, 'string')
-  assert.equal(typeof missing.body.error.message, 'string')
-
-  const unknown = await call(handler, 'POST', `${ROUTE_PREFIX}/kg/nope`, {
-    headers: postHeaders,
-    body: JSON.stringify({ sessionId: 'x' })
-  })
-  assert.equal(unknown.status, 404)
-  assert.equal(unknown.body.error.code, 'NOT_FOUND')
 })

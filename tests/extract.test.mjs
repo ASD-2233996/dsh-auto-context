@@ -158,6 +158,10 @@ test('契约：FACT_KINDS / CONFIDENCES / 默认配置 / prompt 版本', () => {
     { id: 'result', label: '交付结果' },
     { id: 'interface', label: '接口契约' },
     { id: 'convention', label: '约定与规范' },
+    { id: 'active', label: '当前状态' },
+    { id: 'pending', label: '待办' },
+    { id: 'error', label: '错误/阻塞' },
+    { id: 'tool', label: '工具结果' },
   ])
   assert.deepEqual(CONFIDENCES, [
     { id: 'high', label: '高' },
@@ -176,7 +180,7 @@ test('契约：FACT_KINDS / CONFIDENCES / 默认配置 / prompt 版本', () => {
     retries: 2,
     retryDelayMs: 1500,
   })
-  assert.equal(EXTRACT_PROMPT_VERSION, 'fact-v2')
+  assert.equal(EXTRACT_PROMPT_VERSION, 'fact-v4')
 })
 
 /* -------------------------------------------------------------------------- */
@@ -216,10 +220,9 @@ test('buildFactExtractionPrompt：包含全部卡片信息与抽取规则', () =
   // 7 种 kind 定义。
   for (const kind of FACT_KIND_IDS) assert.ok(prompt.includes(`"${kind}"`), `prompt 应包含 kind ${kind}`)
   // 核心规则约束。
-  assert.ok(prompt.includes('项目级持久事实'))
+  assert.ok(prompt.includes('项目级长期事实'))
   assert.ok(prompt.includes('不要') && prompt.includes('实现过程流水账'))
   assert.ok(prompt.includes('工具/命令输出'))
-  assert.ok(prompt.includes('临时状态'))
   assert.ok(prompt.includes('自包含'))
   assert.ok(prompt.includes('≤80'))
   assert.ok(prompt.includes('主语 + 结论'))
@@ -230,8 +233,8 @@ test('buildFactExtractionPrompt：包含全部卡片信息与抽取规则', () =
   assert.ok(prompt.includes('entities'))
   assert.ok(prompt.includes('confidence'))
   assert.ok(prompt.includes('sourceCardId'))
-  assert.ok(prompt.includes('没有可抽取的持久事实时只输出 []'))
-  assert.ok(prompt.includes('只输出一个严格的 JSON 数组'))
+  assert.ok(prompt.includes('请现在输出 JSON 对象'))
+  assert.ok(prompt.includes('只输出一个严格的 JSON 对象'))
   assert.ok(prompt.includes('"high"'))
   assert.ok(prompt.includes('"medium"'))
   assert.ok(prompt.includes('"low"'))
@@ -443,7 +446,7 @@ test('parseFactExtractionResponse v15.1：项目/会话默认值来自 options�
 })
 
 test('parseFactExtractionResponse：无事实 [] / 不可解析 / 非数组空值', () => {
-  assert.deepEqual(parseFactExtractionResponse('[]'), { facts: [], invalid: [] })
+  assert.deepEqual(parseFactExtractionResponse('[]'), { facts: [], invalid: [], removed: [], stateCard: null })
   const unparseable = parseFactExtractionResponse('抱歉，我无法完成这个任务。')
   assert.equal(unparseable.facts.length, 0)
   assert.deepEqual(unparseable.invalid, [{ index: -1, reason: 'unparseable' }])

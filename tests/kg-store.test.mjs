@@ -5,12 +5,11 @@
  * 测试结束清理。覆盖：
  * - 项目 key 推导（header/meta/cwd、Windows 盘符、相对路径、无 cwd 回退会话 id）；
  * - 路径函数与 key 安全清洗；
- * - 空状态契约、normalize 白名单/脏字段/上限、edges/scopes/turns/stats/archive；
+ * - 空状态契约、normalize 白名单/脏字段/上限、turns/stats/archive/current/lifecycle；
  * - save/load 往返、revision/updatedAt 自增、.bak 保留、写前 normalize；
  * - 原子写失败保留旧文件（io 注入 ENOSPC）、rename 跨设备兜底、其它 rename 失败抛错；
  * - 坏主文件 → .bak 恢复 → 隔离 → 空状态；双坏双隔离；主文件缺失恢复；
- * - pruneKgState 低价值淘汰与引用一致性；recordTurnResult/touchKgStats/setArchiveState；
- * - kgStats 概览（不含正文）。
+ * - setArchiveState 归一化；保存前 key/版本校验。
  *
  * 运行：node --test tests/kg-store.test.mjs
  */
@@ -30,24 +29,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  DEFAULT_KG_LIMITS,
   KG_VERSION,
   emptyKgState,
   kgBackupFile,
   kgFile,
-  kgQuarantineFile,
-  kgStats,
   loadKgState,
   normalizeKgFact,
   normalizeKgState,
   normalizeProjectCwd,
   projectKeyOf,
-  pruneKgState,
-  recordTurnResult,
   sanitizeKgKey,
   saveKgState,
   setArchiveState,
-  touchKgStats,
 } from '../lib/kg-store.js'
 
 /* -------------------------------------------------------------------------- */
@@ -149,13 +142,13 @@ function namesInGraphDir(predicate) {
 test('projectKeyOf：优先 header.cwd，规范化路径并 sha256 取前 32 位', () => {
   const session = {
     id: 'session-should-be-ignored',
-    header: { cwd: '/tmp/dsh-test-workspace/深度求索/' },
+    header: { cwd: '/root/workspace/深度求索/' },
     meta: { cwd: '/tmp/other' },
     cwd: '/tmp/third',
   }
   const project = projectKeyOf(session)
-  assert.equal(project.cwd, '/tmp/dsh-test-workspace/深度求索')
-  assert.equal(project.key, createHash('sha256').update('/tmp/dsh-test-workspace/深度求索').digest('hex').slice(0, 32))
+  assert.equal(project.cwd, '/root/workspace/深度求索')
+  assert.equal(project.key, createHash('sha256').update('/root/workspace/深度求索').digest('hex').slice(0, 32))
   assert.match(project.key, /^[0-9a-f]{32}$/u)
   assert.equal(project.label, '深度求索')
 })
@@ -206,15 +199,11 @@ test('normalizeProjectCwd：点段消解、相对路径 resolve、根路径/非�
 /* 路径与 key 清洗                                                             */
 /* -------------------------------------------------------------------------- */
 
-test('kgFile/kgBackupFile/kgQuarantineFile：目录、后缀与时间戳', () => {
+test('kgFile/kgBackupFile：目录与后缀', () => {
   const home = freshHome()
   const file = kgFile(KEY)
   assert.equal(file, join(home, 'context-manager', 'kg', 'graphs', `${KEY}.json`))
   assert.equal(kgBackupFile(KEY), `${file}.bak`)
-  assert.equal(kgQuarantineFile(KEY, 12345), `${file}.corrupt-12345`)
-  assert.match(kgQuarantineFile(KEY), /\.corrupt-\d+$/u)
-  assert.match(kgQuarantineFile(KEY, 'bad/../../name'), /\.corrupt-[0-9A-Za-z._-]+$/u)
-  assert.ok(!kgQuarantineFile(KEY, 'bad/../../name').includes('..'))
 })
 
 test('sanitizeKgKey：合法 hex 小写保留，非法 key 安全哈希且不会路径穿越', () => {
@@ -629,113 +618,6 @@ test('loadKgState：主文件是目录（读取失败）也不抛错，走隔离
   assert.equal(loaded.quarantined.length, 1)
 })
 
-/* -------------------------------------------------------------------------- */
-/* pruneKgState                                                                */
-/* -------------------------------------------------------------------------- */
-
-/** 造一个带 5 条事实/边/轮次/scope 引用的内存状态。 */
-function makePruneFixture() {
-  const state = emptyKgState(KEY, 'proj')
-  state.createdAt = BASE_NOW
-  state.updatedAt = BASE_NOW
-  const add = (id, overrides) => {
-    state.facts[id] = normalizeKgFact({
-      id,
-      statement: `事实 ${id}`,
-      kind: 'result',
-      source: { cardId: 'g-u-1', turn: 1, at: BASE_NOW },
-      createdAt: BASE_NOW,
-      updatedAt: BASE_NOW,
-      ...overrides,
-    })
-  }
-  add('f_high', { confidence: 'high' })
-  add('f_pin', { confidence: 'low', pinned: true })
-  add('f_l1', { confidence: 'low', hitCount: 0, updatedAt: BASE_NOW + 1 })
-  add('f_l2', { confidence: 'low', hitCount: 5, updatedAt: BASE_NOW + 2 })
-  add('f_l3', { confidence: 'medium', hitCount: 0, updatedAt: BASE_NOW + 3 })
-  state.edges = [
-    { source: 'f_high', target: 'f_l1', kind: 'related', weight: 1 },
-    { source: 'f_high', target: 'f_l2', kind: 'related', weight: 1 },
-    { source: 'f_high', target: 'f_l3', kind: 'related', weight: 1 },
-  ]
-  state.turns = { 1: { status: 'done', hash: 'h', factIds: ['f_high', 'f_l1'], at: BASE_NOW } }
-  state.scopes = { 'cm/scan': ['f_l1', 'f_l2', 'f_high'] }
-  return state
-}
-
-test('pruneKgState：未超限不淘汰、不改动 updatedAt', () => {
-  const state = makePruneFixture()
-  const result = pruneKgState(state, { maxFacts: 10 })
-  assert.deepEqual(result.evicted, [])
-  assert.equal(Object.keys(state.facts).length, 5)
-  assert.equal(state.updatedAt, BASE_NOW)
-  // 默认上限同样不触发。
-  assert.deepEqual(pruneKgState(makePruneFixture()).evicted, [])
-})
-
-test('pruneKgState：pinned/high 永不淘汰（受保护事实自身超限时也保留）', () => {
-  const state = emptyKgState(KEY, 'proj')
-  const add = (id, overrides) => {
-    state.facts[id] = normalizeKgFact({ id, statement: `事实 ${id}`, kind: 'result', ...overrides })
-  }
-  add('f_pin1', { pinned: true, confidence: 'low' })
-  add('f_pin2', { pinned: true, confidence: 'low' })
-  add('f_high1', { confidence: 'high' })
-  add('f_high2', { importance: 1, confidence: 'low' })
-  const result = pruneKgState(state, { maxFacts: 1 })
-  assert.deepEqual(result.evicted, [])
-  assert.equal(Object.keys(state.facts).length, 4)
-})
-
-/* -------------------------------------------------------------------------- */
-/* 小 helper                                                                   */
-/* -------------------------------------------------------------------------- */
-
-test('touchKgStats：计数器增量累加、lastHitAt 绝对值/清空、非法值忽略', () => {
-  const state = emptyKgState(KEY, 'proj')
-  state.updatedAt = BASE_NOW
-  assert.equal(touchKgStats(state, { extractions: 2, failures: 1, accesses: 3, lastHitAt: BASE_NOW + 1 }), state)
-  assert.deepEqual(state.stats, { extractions: 2, failures: 1, accesses: 3, lastHitAt: BASE_NOW + 1 })
-  touchKgStats(state, { extractions: 1 })
-  assert.equal(state.stats.extractions, 3)
-  touchKgStats(state, { extractions: -5, accesses: 'x' })
-  assert.equal(state.stats.extractions, 3)
-  assert.equal(state.stats.accesses, 3)
-  touchKgStats(state, { lastHitAt: null })
-  assert.equal(state.stats.lastHitAt, null)
-  touchKgStats(state, { lastHitAt: 'not-a-time' })
-  assert.equal(state.stats.lastHitAt, null)
-  assert.ok(state.updatedAt > BASE_NOW)
-})
-
-test('recordTurnResult：写轮次索引、幂等统计、状态字符串简写、脏输入容错', () => {
-  const state = emptyKgState(KEY, 'proj')
-  state.updatedAt = BASE_NOW
-  recordTurnResult(state, 3, { status: 'done', hash: 'h3', factIds: ['f1', 'f1', 7], model: 'm', junk: 1 })
-  assert.deepEqual(state.turns['3'], { status: 'done', hash: 'h3', factIds: ['f1'], at: state.turns['3'].at, model: 'm' })
-  assert.ok(Number.isFinite(state.turns['3'].at))
-  assert.equal(state.stats.extractions, 1)
-  assert.equal(state.stats.failures, 0)
-  // 同一轮重复记录 done 不再累加。
-  recordTurnResult(state, 3, { status: 'done', hash: 'h3', factIds: ['f1'] })
-  assert.equal(state.stats.extractions, 1)
-  // 状态字符串简写 + 失败计数。
-  recordTurnResult(state, 4, 'failed')
-  assert.equal(state.turns['4'].status, 'failed')
-  assert.equal(state.stats.failures, 1)
-  recordTurnResult(state, 4, { status: 'failed' })
-  assert.equal(state.stats.failures, 1)
-  // 非法状态 → pending；空 turn 忽略；非对象 result 容错。
-  recordTurnResult(state, 'turn-x', { status: 'bogus', hash: 'hx' })
-  assert.equal(state.turns['turn-x'].status, 'pending')
-  const before = Object.keys(state.turns).length
-  recordTurnResult(state, '   ', { status: 'done' })
-  recordTurnResult(state, 9, null)
-  assert.equal(Object.keys(state.turns).length, before + 1)
-  assert.ok(state.updatedAt > BASE_NOW)
-})
-
 test('setArchiveState：设置/清空/非法忽略', () => {
   const state = emptyKgState(KEY, 'proj')
   state.updatedAt = BASE_NOW
@@ -771,7 +653,7 @@ test('setArchiveState：设置/清空/非法忽略', () => {
 })
 
 /* -------------------------------------------------------------------------- */
-/* kgStats                                                                     */
+/* 保存前校验                                                                  */
 /* -------------------------------------------------------------------------- */
 
 test('saveKgState：state.key 不一致 / 版本不兼容时拒绝写入，旧主文件保留', () => {

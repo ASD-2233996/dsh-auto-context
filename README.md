@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%5E22.19%20%7C%7C%20%3E%3D24-brightgreen)](package.json)
-[![DSH](https://img.shields.io/badge/dsh-0.2.x-8A2BE2)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH](https://img.shields.io/badge/dsh-0.2.x%20%7C%200.3.x-8A2BE2)](https://github.com/deepseek-ai/deepseek-harness)
 [![npm](https://img.shields.io/npm/v/@asd2233996%2Fdsh-auto-context?label=npm)](https://www.npmjs.com/package/@asd2233996/dsh-auto-context)
 [![CI](https://github.com/ASD-2233996/dsh-auto-context/actions/workflows/ci.yml/badge.svg)](https://github.com/ASD-2233996/dsh-auto-context/actions/workflows/ci.yml)
 
@@ -13,7 +13,8 @@ DeepSeek Harness 的正式（持久化）插件：**完全自动、交给 AI 的
 对话页面保持宿主原生的**「对话」「轨迹」两个 tab，不新增任何页面、按钮或开关。**
 插件在后台把「即将发给云端的历史」切成粗粒度的阶段卡，由 AI 判定每张卡的重要度，
 自动精简掉过时内容——**会话记录与人类可见的对话完整保留**。模型可以用 `context_recall`
-按需取回被精简的原文，也可以用 5 个 `knowledge_*` 工具检索结构化信息库里的项目级持久事实。
+按需取回被精简的原文，也可以用 5 个 `knowledge_*` 工具检索结构化信息库里的项目级持久事实、
+临时观察条目和本会话状态卡。
 
 > **context-manager：装上就忘的上下文管理。零界面、零操作、零打扰——自动精简、自动归档、自动提炼信息库，让上下文占用一直保持在低位。**
 
@@ -48,7 +49,7 @@ dsh-auto-context 插件，做自动的上下文管理，插件自动把历史切
 
 **要求**
 
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) `>=0.2.0 <0.3.0`（在 `0.2.1-rc.2` 上实测，其他版本未验证）
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) `>=0.2.0 <0.4.0`（1.17.0 在 `0.3.0-rc.2` 上实测；上一版在 `0.2.1-rc.2` 上实测）
 - Node.js `^22.19.0 || >=24.0.0`
 
 **从 npm 一键安装（推荐）**
@@ -93,6 +94,10 @@ dsh --profile web --dump-config | grep -n -A1 "id: context-manager"
 - **自动精简**：按重要度从低到高、从大卡开始丢弃，surface 用一行占位替换，**原始会话完整保留**；
 - **结构化信息库（长期记忆）**：旧轮次折叠为归档 marker，并把项目级持久事实提炼进
   「项目 → 页面 → 分节 → 条目」的信息库，模型按需检索；
+- **当前状态卡 + 临时观察条目**：每轮抽取产生本会话状态卡
+  （`currentTask / pending / lastError / artifacts`，独立存储、覆盖写），工具只记录调用与结果摘要；
+  临时条目按会话隔离，可由 AI 删除或按保留轮数兜底回收，删除前写墓碑以便取回原文；
+  状态卡与临时条目都不注入每轮上下文，只在模型按需查询时出现；
 - **随时可恢复**：`context_recall` 按卡片 id 取回被精简的完整原文；
 - **失败静默（fail-open）**：任何后台失败只记日志，绝不阻塞对话、绝不打扰用户。
 
@@ -142,12 +147,13 @@ dsh --profile web --dump-config | grep -n -A1 "id: context-manager"
 | `protectLastTurn` | `true` | 保护当前轮卡片不被精简 |
 | `maxPinned` / `autoPinMax` | `100` / `5` | 常驻区与 AI 自动固定上限 |
 | `kgEnabled` / `kgAutoExtract` / `kgAutoArchive` | 均 `true` | 信息库长期记忆与每轮自动归档 |
+| `kgTempKeepTurns` | `8` | 临时条目超过 N 轮未更新则兜底删除（AI 可更早判定移除） |
 
 在 profile 的 `cordis.patch.yml` 中覆盖，例如：
 
 ```yaml
 - id: context-manager
-  name: context-manager
+  name: '@asd2233996/dsh-auto-context'
   config:
     autoPruneTargetPercent: 30
     autoPruneIdleTargetPercent: 20
@@ -173,14 +179,34 @@ Basic Memory / repo-brain 等 GitHub 方案后的学习笔记 + 实现设计）�
 
 | 工具 | 作用 |
 |---|---|
-| `knowledge_index` | 信息库目录：每页一行（标题/分节计数/更新时间） |
+| `knowledge_index` | 信息库目录：每页一行（标题/分节计数/更新时间），当前会话状态卡置顶 |
 | `knowledge_digest(scope)` | 某页的结构化分节摘要 |
-| `knowledge_read(id)` | 读完整页面（全部条目 + 相关页） |
+| `knowledge_read(id)` | 读完整页面（全部条目 + 相关页）；`knowledge_read("__current__")` 读当前会话状态卡 |
 | `knowledge_search(query)` | 关键词检索条目（兜底，带页面/分节归属） |
-| `knowledge_evidence(ids)` | 取条目的原文证据摘录（有界） |
+| `knowledge_evidence(ids)` | 取条目的原文证据摘录（有界）；已删除的临时条目可通过墓碑回指原文 |
 | `context_recall` | 按卡片 id 取回被精简的原文（有界） |
 
 实现：`lib/kb.js`（纯函数视图层，输入现有 kg 输出信息库视图）+ `lib/kb-tools.js`（5 个工具）。
+
+### 临时信息库与状态卡（v18 · 方案 A）
+
+- **长期事实**仍只存项目级事实（需求/约束/结构/决策/结果/接口/约定），保持原 merge/prune 语义。
+- **状态卡独立存储**在项目图的 `kg.current[sessionId]`，每会话一张，覆盖写，**不经过 `mergeFacts`、不占 facts、不按 80 字压缩**：
+  完整保存 `currentTask / pending / lastError / artifacts`，以及来源轮次、来源（ai/repair/fallback）、校验结果与更新时间。
+  通过 `knowledge_read("__current__")` 读取「当前状态（本会话）」独立页。
+- **临时观察条目**仍复用 facts 以便检索，但显式带 `temporary / ownerSessionId / lastSeenTurn` 字段；
+  kind 只取 `active / error / tool`（`pending` 由状态卡管理，`pending` kind 仅为旧数据兼容保留）。
+- **会话隔离**：`summarizeTempEntries`、AI `remove`、TTL 都只处理本会话 owner 的条目；同项目多会话互不影响。
+- **物理删除 + 墓碑**：AI 可在后续轮次输出 `remove`；超过 `kgTempKeepTurns`（默认 8）轮未再观察的条目按 `lastSeenTurn` 兜底删除；
+  删除前写入有界 `kg.lifecycle` 墓碑（id/statement/owner/source/reason），`knowledge_evidence` 对已删 id 可用墓碑回指原文；
+  删除后同步清理 `turns[*].factIds` 悬挂引用。原始会话日志始终不变。
+- **抽取契约通道化**：一次请求输出 `{facts, temp, state, remove}`；只有包含最新轮的批次才产出状态卡；
+  校验状态卡结构与来源轮次，不合格时携带缺失字段与原卡做一次 `stateOnly` 补抽（`retries=0`），仍失败才生成确定性兜底卡。
+- **视图**：信息库当前状态独立页置顶；临时条目带 `【临时】`，当前状态带 `【当前】` 标签；搜索不因临时条目压过长期事实。
+- **发现**：静态说明与归档 marker 给出恒定指针（`knowledge_read("__current__")`），不注入状态内容；`knowledge_index` 缓存提示明确可能落后。
+- **不注入**：状态卡与临时条目仍不进入主 Agent 的每轮上下文。
+原 `lib/kg-tools.js`、`knowledge_neighbors`（图遍历）与图谱的 `edges/scopes` 字段已移除；
+旧数据文件里的 `edges/scopes` 字段读取时忽略。
 
 ## 插件结构
 
@@ -195,9 +221,12 @@ dsh-auto-context/
 │   ├── store.js        # 每会话派生缓存（AI 结果 / 自动精简状态 / 开关）落盘
 │   ├── scan.js         # 一次性 AI 分类、短标题、简介
 │   ├── recall.js       # context_recall 模型工具
-│   ├── graph.js        # KG 事实图（边计算 / 检索 / 序列化）
-│   ├── extract.js      # AI 事实抽取
-│   ├── kg-store.js     # 项目级 KG 持久化
+│   ├── graph.js        # 信息库数据核心：facts 归一化 / 合并 / 序列化
+│   ├── extract.js      # AI 事实抽取（通道化输出）
+│   ├── kg-store.js     # 项目级 KG 持久化（含 current/lifecycle）
+│   ├── state-card.js   # 每会话状态卡归一化/校验/兜底（纯函数）
+│   ├── temp-memory.js  # 临时条目会话归属/TTL/墓碑辅助（纯函数）
+│   ├── memory-kinds.js # 临时条目与当前状态分节 kind 清单
 │   ├── kg-archive.js   # 旧轮次折叠为归档 marker（纯函数）
 │   ├── kb.js           # 结构化信息库视图（纯函数）
 │   └── kb-tools.js     # 5 个 knowledge_* 模型工具
@@ -206,6 +235,9 @@ dsh-auto-context/
 ├── locale/             # 插件列表展示文案（无界面后只用于标题/描述）
 └── cordis.patch.yml    # 插件挂载与行配置
 ```
+
+`lib/client.js`（浏览器半）与 `lib/api.js`（HTTP 接口层）已删除；`package.json` 也不再声明
+`dsh.client`，插件不再注册任何 WebRoute。
 
 ## 数据与存储（无 HTTP 接口、无浏览器半）
 
@@ -225,11 +257,15 @@ npm install
 npm test
 ```
 
-- 共 **215** 个用例，覆盖扫描/精简/归档/信息库/工具/宿主装配全链路；
+- 共 **220** 个用例，覆盖扫描/精简/归档/信息库/工具/宿主装配全链路；
 - `tests/verification.test.mjs`：宿主行为全量验证（含自动精简/空闲精简/每轮自动精简等端到端用例）；
 - `tests/impl.test.mjs`：Host 半装配（动态加载、模型工具注册、`turn/end` 自动分析）；
-- 其余按模块拆分：`groups` / `scan` / `extract` / `graph` / `kg-store` / `kg-archive` /
-  `kb` / `kb-tools` 等纯函数单测。
+- `tests/kg-archive.test.mjs` / `tests/kg-archive-actions.test.mjs`：归档纯函数与 `manualArchive` 端到端；
+- 其余按模块拆分：`groups` / `scan` / `extract` / `graph` / `kg-store` /
+  `kb` / `kb-tools` / `memory` / `memory-integration` 等单测；
+- 5 个旧 Host 集成测试文件已迁移到当前 DSH 的 `SessionStore` / `SessionData` API；
+- 界面测试（`tests/client.test.mjs`）已随界面一起删除；生产不再注册任何 HTTP 路由，
+  测试中也不保留路由模拟器（原 `tests/support/api-handler.mjs` 已删除）。
 
 测试会动态 import 宿主包（`@deepseek-ai/*`）。仓库已在 `devDependencies` 中固定了对应版本，
 因此 `npm install` 后可直接运行，不要求本机预先装好 DSH。
@@ -238,7 +274,7 @@ npm test
 
 | 依赖 | 版本 |
 |---|---|
-| DeepSeek Harness | `>=0.2.0 <0.3.0`（`engines.dsh`） |
+| DeepSeek Harness | `>=0.2.0 <0.4.0`（`engines.dsh`；1.17.0 在 `0.3.0-rc.2` 上实测） |
 | Node.js | `^22.19.0 || >=24.0.0` |
 
 插件只依赖宿主公开的 `tools` / `sessions` / `tokenMeter` / `sessionProjections` / `llm` /
@@ -248,7 +284,7 @@ npm test
 
 欢迎 Issue / PR。提交前请确保：
 
-1. `npm install && npm test` 全绿（215 个用例）；
+1. `npm install && npm test` 全绿（220 个用例）；
 2. 不新增 HTTP 接口 / 浏览器半 / 网络请求；
 3. 不把任何用户数据写入工作区或提交进仓库。
 
